@@ -1,16 +1,31 @@
 spring:
-  config:
-    import: "vault://"
   cloud:
     vault:
       uri: ${VAULT_URI:http://vault:8200}
+      kubernetes:
+        service-account-token-file: /var/run/secrets/vault/token
+---
+spring:
+  config:
+    activate:
+      on-profile: "!vault-acquisition"
+    import: "vault://"
+  cloud:
+    vault:
       authentication: KUBERNETES
       fail-fast: true
       kubernetes:
         role: project-app
-        service-account-token-file: /var/run/secrets/vault/token
       kv:
         enabled: false
       database:
         enabled: true
         role: project-app
+---
+spring:
+  config:
+    activate:
+      on-profile: vault-acquisition
+  cloud:
+    vault:
+      enabled: false
