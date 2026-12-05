@@ -3,9 +3,10 @@ package com.example.vaultpoc;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
-import java.util.Optional;
+import java.util.function.Function;
 
 import com.zaxxer.hikari.HikariDataSource;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -23,6 +24,7 @@ class VaultAcquisitionConfiguration {
     @Bean
     ThreadPoolTaskScheduler vaultRefreshScheduler() {
         ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(2);
         scheduler.setThreadNamePrefix("vault-refresh-");
         return scheduler;
     }
@@ -30,7 +32,7 @@ class VaultAcquisitionConfiguration {
     @Bean
     VaultCredentialAcquisition vaultCredentialAcquisition(
             ThreadPoolTaskScheduler vaultRefreshScheduler,
-            Optional<VaultLoginCandidateHandler> candidateHandler,
+            ObjectProvider<VaultLoginCandidateHandler> candidateHandler,
             @Value("${spring.cloud.vault.uri}") String vaultUri,
             @Value("${spring.cloud.vault.kubernetes.service-account-token-file}") Path tokenFile,
             @Value("${app.vault.refresh-interval:PT2M}") Duration interval) {
@@ -41,17 +43,23 @@ class VaultAcquisitionConfiguration {
         Clock clock = vaultRefreshScheduler.getClock();
         VaultDatabaseLoginClient source = new VaultDatabaseLoginClient(client, tokenFile, clock);
 
-        VaultLoginCandidateHandler handler = candidateHandler.orElse(candidate -> {
-            // Until the pool handoff is installed, Vault expires unclaimed leases.
-        });
-        return new VaultCredentialAcquisition(source::acquire, vaultRefreshScheduler, clock, interval, handler);
+        return new VaultCredentialAcquisition(source::acquire, vaultRefreshScheduler, clock, interval,
+                candidate -> candidateHandler.getObject().accept(candidate));
     }
 
     @Bean
-    HikariDataSource dataSource(DataSourceProperties properties, VaultCredentialAcquisition acquisition) {
+    RotatingDataSource dataSource(DataSourceProperties properties, VaultCredentialAcquisition acquisition,
+                                  ThreadPoolTaskScheduler vaultRefreshScheduler) {
+        Function<VaultDatabaseLogin, HikariDataSource> poolFactory = login -> {
+            HikariDataSource pool = properties.initializeDataSourceBuilder().type(HikariDataSource.class)
+                    .username(login.username()).password(login.password()).build();
+            pool.setMinimumIdle(0);
+            pool.setConnectionTimeout(5_000);
+            return pool;
+        };
         VaultDatabaseLogin login = acquisition.startupLogin();
-        return properties.initializeDataSourceBuilder().type(HikariDataSource.class)
-                .username(login.username()).password(login.password()).build();
+        return new RotatingDataSource(poolFactory.apply(login), login, poolFactory, vaultRefreshScheduler,
+                vaultRefreshScheduler.getClock(), Duration.ofSeconds(20));
     }
 
     @Bean

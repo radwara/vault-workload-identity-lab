@@ -92,8 +92,10 @@ From another terminal, call `curl -fsS http://127.0.0.1:18080/projects`. In Inte
 
 The Kubernetes deployment uses the Spring `vault` profile and requests a temporary database login at pod startup. If the dev Vault pod restarts, rerun both Vault configuration scripts before restarting the application deployment. The local run in Step 3 still takes its credentials from the local environment.
 
-### Phase 2 credential acquisition preview
+### Phase 2 live credential rotation preview
 
-The `vault-acquisition` Spring profile is opt-in alongside `vault` while [the pool handoff](https://github.com/radwara/vault-workload-identity-lab/issues/2) is pending. With both profiles enabled, the same Vault client obtains the startup login and new candidate leases on a fixed delay. Set `APP_VAULT_REFRESH_INTERVAL` (default `PT2M`) to change the delay, from one second to less than nine minutes and thirty seconds for this lab. The client rereads the projected Kubernetes token for each acquisition. The schedule waits until each acquisition finishes before starting the next delay.
+Enable `vault-acquisition` alongside the `vault` Spring profile to test pool rotation. The existing deployment uses the ordinary `vault` profile by default. Set `APP_VAULT_REFRESH_INTERVAL` (default `PT2M`) to change the delay, from one second to less than nine minutes and thirty seconds. The scheduler waits for each attempt to finish before starting the next delay.
 
-The scheduler offers valid leases to a typed pool-handoff handler. With no handler installed, the preview keeps its original startup pool and lets unused candidate leases expire under Vault's existing 10-minute TTL. The preview cannot keep opening database connections after the startup lease expires. Use the ordinary `vault` profile for the deployed lab until pool handoff is implemented. The local profile continues to use its existing database environment variables.
+The app validates the candidate pool by querying `projects`, then sends new connection requests to it. Existing requests keep their checked-out connections. The old pool closes when they return, or starts forced shutdown at the earlier of 20 seconds or five seconds before its Vault lease deadline. After that cutoff, an unfinished operation can fail. Hikari's default maximum of 10 connections per pool limits overlap to 20 connections per pod, with zero minimum idle connections in the preview.
+
+If validation fails, the original pool keeps serving. A refresh is skipped while a previous pool is still retiring. Vault expires unused and retired leases naturally. Faster retry and readiness handling during prolonged Vault outages are tracked in [issue #3](https://github.com/radwara/vault-workload-identity-lab/issues/3).
