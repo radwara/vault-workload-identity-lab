@@ -38,7 +38,7 @@ spec:
               readOnly: true
           readinessProbe:
             httpGet:
-              path: /projects
+              path: /readyz
               port: 8080
       volumes:
         - name: vault-identity

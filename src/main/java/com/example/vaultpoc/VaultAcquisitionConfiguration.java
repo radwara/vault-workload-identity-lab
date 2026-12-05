@@ -1,6 +1,7 @@
 package com.example.vaultpoc;
 
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.function.Function;
@@ -32,7 +33,7 @@ class VaultAcquisitionConfiguration {
     @Bean
     VaultCredentialAcquisition vaultCredentialAcquisition(
             ThreadPoolTaskScheduler vaultRefreshScheduler,
-            ObjectProvider<VaultLoginCandidateHandler> candidateHandler,
+            ObjectProvider<RotatingDataSource> dataSource,
             @Value("${spring.cloud.vault.uri}") String vaultUri,
             @Value("${spring.cloud.vault.kubernetes.service-account-token-file}") Path tokenFile,
             @Value("${app.vault.refresh-interval:PT2M}") Duration interval) {
@@ -44,12 +45,15 @@ class VaultAcquisitionConfiguration {
         VaultDatabaseLoginClient source = new VaultDatabaseLoginClient(client, tokenFile, clock);
 
         return new VaultCredentialAcquisition(source::acquire, vaultRefreshScheduler, clock, interval,
-                candidate -> candidateHandler.getObject().accept(candidate));
+                candidate -> dataSource.getObject().accept(candidate),
+                () -> dataSource.getObject().leaseStatus().timeUntilCutoff());
     }
 
     @Bean
     RotatingDataSource dataSource(DataSourceProperties properties, VaultCredentialAcquisition acquisition,
-                                  ThreadPoolTaskScheduler vaultRefreshScheduler) {
+                                  ThreadPoolTaskScheduler vaultRefreshScheduler,
+                                  @Value("${app.vault.readiness-headroom:PT30S}") Duration readinessHeadroom,
+                                  @Value("${app.vault.cutoff-headroom:PT10S}") Duration cutoffHeadroom) {
         Function<VaultDatabaseLogin, HikariDataSource> poolFactory = login -> {
             HikariDataSource pool = properties.initializeDataSourceBuilder().type(HikariDataSource.class)
                     .username(login.username()).password(login.password()).build();
@@ -58,8 +62,19 @@ class VaultAcquisitionConfiguration {
             return pool;
         };
         VaultDatabaseLogin login = acquisition.startupLogin();
-        return new RotatingDataSource(poolFactory.apply(login), login, poolFactory, vaultRefreshScheduler,
-                vaultRefreshScheduler.getClock(), Duration.ofSeconds(20));
+        HikariDataSource initial = poolFactory.apply(login);
+        try {
+            RotatingDataSource.validate(initial);
+            RotatingDataSource source = new RotatingDataSource(initial, login, poolFactory, vaultRefreshScheduler,
+                    vaultRefreshScheduler.getClock(), Duration.ofSeconds(20), readinessHeadroom, cutoffHeadroom);
+            if (!source.leaseStatus().ready()) {
+                throw new IllegalStateException("Startup database lease lacks readiness headroom");
+            }
+            return source;
+        } catch (SQLException | RuntimeException failure) {
+            initial.close();
+            throw new IllegalStateException("Could not start with a validated Vault database pool");
+        }
     }
 
     @Bean

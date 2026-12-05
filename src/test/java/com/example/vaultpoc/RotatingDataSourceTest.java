@@ -10,6 +10,7 @@ import java.time.ZoneOffset;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
@@ -30,6 +31,8 @@ import static org.mockito.Mockito.when;
 class RotatingDataSourceTest {
     private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
     private static final Duration DRAIN = Duration.ofSeconds(20);
+    private static final Duration READINESS = Duration.ofSeconds(30);
+    private static final Duration CUTOFF = Duration.ofSeconds(10);
     private final TaskScheduler scheduler = mock(TaskScheduler.class);
 
     @Test
@@ -148,10 +151,10 @@ class RotatingDataSourceTest {
         try (RotatingDataSource source = new RotatingDataSource(old, login(), ignored -> {
             created.incrementAndGet();
             return next;
-        }, scheduler, Clock.fixed(NOW, ZoneOffset.UTC), DRAIN)) {
+        }, scheduler, Clock.fixed(NOW, ZoneOffset.UTC), DRAIN, READINESS, CUTOFF)) {
             Connection inFlight = source.getConnection();
             source.accept(login());
-            source.accept(login());
+            assertThatThrownBy(() -> source.accept(login())).isInstanceOf(IllegalStateException.class);
             assertThat(created).hasValue(1);
             source.close();
             assertThatThrownBy(source::getConnection).isInstanceOf(SQLException.class);
@@ -161,9 +164,42 @@ class RotatingDataSourceTest {
         verify(next).close();
     }
 
+    @Test
+    void readinessDropsBeforeCutoffAndSuccessfulHandoffRestoresTraffic() throws SQLException {
+        HikariDataSource old = pool();
+        HikariDataSource next = pool();
+        Connection oldConnection = connection();
+        Connection validation = connection();
+        when(old.getConnection()).thenReturn(oldConnection);
+        when(next.getConnection()).thenReturn(validation);
+        AtomicReference<Instant> now = new AtomicReference<>(NOW);
+        Clock clock = mock(Clock.class);
+        when(clock.instant()).thenAnswer(ignored -> now.get());
+
+        try (RotatingDataSource source = new RotatingDataSource(old, login(), ignored -> next, scheduler,
+                clock, DRAIN, READINESS, CUTOFF)) {
+            now.set(NOW.plusSeconds(570));
+            assertThat(source.leaseStatus().ready()).isFalse();
+            try (Connection connection = source.getConnection()) {
+                assertThat(connection).isNotNull();
+            }
+            now.set(NOW.plusSeconds(590));
+            assertThatThrownBy(source::getConnection).isInstanceOf(SQLException.class)
+                    .hasMessageContaining("cutoff");
+
+            VaultDatabaseLogin fresh = new VaultDatabaseLogin("next", "test-password", "fresh-lease",
+                    Duration.ofMinutes(10), now.get().plusSeconds(600));
+            source.accept(fresh);
+            assertThat(source.leaseStatus().ready()).isTrue();
+            try (Connection connection = source.getConnection()) {
+                assertThat(connection).isNotNull();
+            }
+        }
+    }
+
     private RotatingDataSource rotating(HikariDataSource initial, HikariDataSource candidate) {
         return new RotatingDataSource(initial, login(), ignored -> candidate, scheduler,
-                Clock.fixed(NOW, ZoneOffset.UTC), DRAIN);
+                Clock.fixed(NOW, ZoneOffset.UTC), DRAIN, READINESS, CUTOFF);
     }
 
     private static HikariDataSource pool() {
