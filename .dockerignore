@@ -1,0 +1,4 @@
+**
+!Dockerfile
+!target/
+!target/vault-poc-0.1.0-SNAPSHOT.jar
