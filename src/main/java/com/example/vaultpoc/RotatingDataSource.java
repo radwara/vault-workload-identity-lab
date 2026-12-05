@@ -29,6 +29,7 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
     private final Duration drainTimeout;
     private final Duration readinessHeadroom;
     private final Duration cutoffHeadroom;
+    private final Duration minimumActiveLifetime;
     private long drainTimeouts;
 
     private Generation active;
@@ -38,10 +39,10 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
     RotatingDataSource(HikariDataSource initialPool, VaultDatabaseLogin login,
                        Function<VaultDatabaseLogin, HikariDataSource> poolFactory,
                        TaskScheduler scheduler, Clock clock, Duration drainTimeout,
-                       Duration readinessHeadroom, Duration cutoffHeadroom) {
+                       Duration readinessHeadroom, Duration cutoffHeadroom, Duration refreshInterval) {
         if (cutoffHeadroom.isNegative() || cutoffHeadroom.isZero()
-                || readinessHeadroom.compareTo(cutoffHeadroom) <= 0) {
-            throw new IllegalArgumentException("Readiness headroom must exceed a positive connection cutoff headroom");
+                || readinessHeadroom.minus(cutoffHeadroom).compareTo(Duration.ofSeconds(4)) < 0) {
+            throw new IllegalArgumentException("Readiness must lead a positive connection cutoff by at least four seconds");
         }
         this.active = new Generation(initialPool, login.expiresAt());
         this.poolFactory = poolFactory;
@@ -50,6 +51,7 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
         this.drainTimeout = drainTimeout;
         this.readinessHeadroom = readinessHeadroom;
         this.cutoffHeadroom = cutoffHeadroom;
+        this.minimumActiveLifetime = refreshInterval.plus(readinessHeadroom);
     }
 
     @Override
@@ -77,8 +79,8 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
                 Generation previous;
                 synchronized (state) {
                     Instant now = clock.instant();
-                    if (!login.expiresAt().isAfter(now.plus(readinessHeadroom))) {
-                        throw new IllegalStateException("Candidate database lease has insufficient drain headroom");
+                    if (!login.expiresAt().isAfter(now.plus(minimumActiveLifetime))) {
+                        throw new IllegalStateException("Candidate database lease cannot remain ready through the next rotation");
                     }
                     previous = active;
                     if (previous.borrowers > 0) {

@@ -22,6 +22,7 @@ final class VaultCredentialAcquisition implements AutoCloseable {
     private final TaskScheduler scheduler;
     private final Clock clock;
     private final Duration interval;
+    private final Duration minimumActiveLifetime;
     private final VaultLoginCandidateHandler candidateHandler;
     private final Supplier<Duration> timeUntilCutoff;
     private final LongAdder attempts = new LongAdder();
@@ -36,11 +37,14 @@ final class VaultCredentialAcquisition implements AutoCloseable {
 
     VaultCredentialAcquisition(Supplier<VaultDatabaseLogin> source, TaskScheduler scheduler, Clock clock,
                                Duration interval, VaultLoginCandidateHandler candidateHandler,
-                               Supplier<Duration> timeUntilCutoff) {
+                               Supplier<Duration> timeUntilCutoff, Duration readinessHeadroom) {
+        Duration headroom = readinessHeadroom.compareTo(HANDOFF_HEADROOM) > 0
+                ? readinessHeadroom : HANDOFF_HEADROOM;
         if (interval.compareTo(MINIMUM_INTERVAL) < 0
-                || interval.compareTo(LAB_LEASE.minus(HANDOFF_HEADROOM)) >= 0) {
-            throw new IllegalArgumentException("The Vault refresh interval must be at least 1 second and leave at least 30 seconds of lease headroom");
+                || interval.compareTo(LAB_LEASE.minus(headroom)) >= 0) {
+            throw new IllegalArgumentException("The Vault refresh interval must be at least 1 second and fit before readiness headroom begins");
         }
+        this.minimumActiveLifetime = interval.plus(headroom);
         this.source = source;
         this.scheduler = scheduler;
         this.clock = clock;
@@ -119,7 +123,7 @@ final class VaultCredentialAcquisition implements AutoCloseable {
 
     private VaultDatabaseLogin acquire() {
         VaultDatabaseLogin login = source.get();
-        if (!login.expiresAt().isAfter(clock.instant().plus(interval).plus(HANDOFF_HEADROOM))) {
+        if (!login.expiresAt().isAfter(clock.instant().plus(minimumActiveLifetime))) {
             throw new IllegalStateException("Vault database lease has insufficient time for refresh and handoff");
         }
         return login;

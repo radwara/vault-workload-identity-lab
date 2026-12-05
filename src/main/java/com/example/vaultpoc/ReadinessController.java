@@ -25,7 +25,11 @@ class ReadinessController {
     ResponseEntity<Status> readiness() {
         RotatingDataSource source = rotating.getIfAvailable();
         RotatingDataSource.LeaseStatus lease = source == null ? null : source.leaseStatus();
-        boolean ready = (lease == null || lease.ready()) && databaseAccessible();
+        boolean accessible = (lease == null || lease.ready()) && databaseAccessible();
+        if (source != null) {
+            lease = source.leaseStatus();
+        }
+        boolean ready = accessible && (lease == null || lease.ready());
         return ResponseEntity.status(ready ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE)
                 .body(new Status(ready, lease == null ? null : lease.leaseRemainingSeconds(),
                         lease == null ? null : lease.drainTimeouts(),

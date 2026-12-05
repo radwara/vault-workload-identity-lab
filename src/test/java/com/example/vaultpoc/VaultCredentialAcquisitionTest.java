@@ -26,6 +26,7 @@ import static org.mockito.Mockito.verify;
 class VaultCredentialAcquisitionTest {
     private static final Instant START = Instant.parse("2026-01-01T12:00:00Z");
     private static final Duration INTERVAL = Duration.ofMinutes(2);
+    private static final Duration READINESS = Duration.ofSeconds(30);
     private static final Clock CLOCK = Clock.fixed(START, ZoneOffset.UTC);
 
     @Test
@@ -35,7 +36,7 @@ class VaultCredentialAcquisitionTest {
         List<VaultDatabaseLogin> candidates = new ArrayList<>();
         VaultCredentialAcquisition acquisition = new VaultCredentialAcquisition(
                 () -> login(acquisitions.incrementAndGet(), Duration.ofMinutes(10)),
-                scheduler, CLOCK, INTERVAL, candidates::add, () -> Duration.ofMinutes(5));
+                scheduler, CLOCK, INTERVAL, candidates::add, () -> Duration.ofMinutes(5), READINESS);
 
         assertThat(acquisition.startupLogin().leaseId()).isEqualTo("lease-1");
         assertThat(acquisitions).hasValue(1);
@@ -76,7 +77,7 @@ class VaultCredentialAcquisitionTest {
             Duration lifetime = Duration.ofMinutes(10);
             return new VaultDatabaseLogin("login", "test-only-password", "lease", lifetime,
                     clock.instant().plus(lifetime));
-        }, scheduler, clock, Duration.ofSeconds(1), candidate -> {}, () -> Duration.ofMinutes(5));
+        }, scheduler, clock, Duration.ofSeconds(1), candidate -> {}, () -> Duration.ofMinutes(5), READINESS);
 
         try {
             acquisition.startRefresh();
@@ -110,7 +111,7 @@ class VaultCredentialAcquisitionTest {
                     if (validations.incrementAndGet() == 1) {
                         throw new IllegalStateException("simulated candidate rejection");
                     }
-                }, () -> Duration.ofMinutes(5));
+                }, () -> Duration.ofMinutes(5), READINESS);
 
         acquisition.startupLogin();
         acquisition.startRefresh();
@@ -135,15 +136,24 @@ class VaultCredentialAcquisitionTest {
         TaskScheduler scheduler = mock(TaskScheduler.class);
         for (Duration invalid : List.of(Duration.ZERO, Duration.ofMillis(999), Duration.ofSeconds(570))) {
             assertThatThrownBy(() -> new VaultCredentialAcquisition(
-                    () -> login(1, Duration.ofMinutes(10)), scheduler, CLOCK, invalid, candidate -> {}, () -> Duration.ofMinutes(5)))
+                    () -> login(1, Duration.ofMinutes(10)), scheduler, CLOCK, invalid, candidate -> {}, () -> Duration.ofMinutes(5), READINESS))
                     .isInstanceOf(IllegalArgumentException.class);
         }
 
         VaultCredentialAcquisition acquisition = new VaultCredentialAcquisition(
-                () -> login(1, Duration.ofMinutes(2)), scheduler, CLOCK, INTERVAL, candidate -> {}, () -> Duration.ofMinutes(5));
+                () -> login(1, Duration.ofMinutes(2)), scheduler, CLOCK, INTERVAL, candidate -> {}, () -> Duration.ofMinutes(5), READINESS);
         assertThatThrownBy(acquisition::startupLogin)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("lease");
+    }
+
+    @Test
+    void rejectsIntervalThatWouldOutlastConfiguredReadiness() {
+        TaskScheduler scheduler = mock(TaskScheduler.class);
+        assertThatThrownBy(() -> new VaultCredentialAcquisition(
+                () -> login(1, Duration.ofMinutes(10)), scheduler, CLOCK, Duration.ofMinutes(9),
+                candidate -> {}, () -> Duration.ofMinutes(2), Duration.ofMinutes(2)))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     private VaultDatabaseLogin login(int generation, Duration lifetime) {

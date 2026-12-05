@@ -151,7 +151,7 @@ class RotatingDataSourceTest {
         try (RotatingDataSource source = new RotatingDataSource(old, login(), ignored -> {
             created.incrementAndGet();
             return next;
-        }, scheduler, Clock.fixed(NOW, ZoneOffset.UTC), DRAIN, READINESS, CUTOFF)) {
+        }, scheduler, Clock.fixed(NOW, ZoneOffset.UTC), DRAIN, READINESS, CUTOFF, Duration.ofMinutes(2))) {
             Connection inFlight = source.getConnection();
             source.accept(login());
             assertThatThrownBy(() -> source.accept(login())).isInstanceOf(IllegalStateException.class);
@@ -177,7 +177,7 @@ class RotatingDataSourceTest {
         when(clock.instant()).thenAnswer(ignored -> now.get());
 
         try (RotatingDataSource source = new RotatingDataSource(old, login(), ignored -> next, scheduler,
-                clock, DRAIN, READINESS, CUTOFF)) {
+                clock, DRAIN, READINESS, CUTOFF, Duration.ofMinutes(2))) {
             now.set(NOW.plusSeconds(570));
             assertThat(source.leaseStatus().ready()).isFalse();
             try (Connection connection = source.getConnection()) {
@@ -199,7 +199,7 @@ class RotatingDataSourceTest {
 
     private RotatingDataSource rotating(HikariDataSource initial, HikariDataSource candidate) {
         return new RotatingDataSource(initial, login(), ignored -> candidate, scheduler,
-                Clock.fixed(NOW, ZoneOffset.UTC), DRAIN, READINESS, CUTOFF);
+                Clock.fixed(NOW, ZoneOffset.UTC), DRAIN, READINESS, CUTOFF, Duration.ofMinutes(2));
     }
 
     private static HikariDataSource pool() {
