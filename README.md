@@ -91,3 +91,9 @@ lab port-forward svc/project-app 18080:8080
 From another terminal, call `curl -fsS http://127.0.0.1:18080/projects`. In IntelliJ Services, select the `vault-lab` namespace to see the pods and their logs.
 
 The Kubernetes deployment uses the Spring `vault` profile and requests a temporary database login at pod startup. If the dev Vault pod restarts, rerun both Vault configuration scripts before restarting the application deployment. The local run in Step 3 still takes its credentials from the local environment.
+
+### Phase 2 credential acquisition preview
+
+The `vault-acquisition` Spring profile is opt-in alongside `vault` while [the pool handoff](https://github.com/radwara/vault-workload-identity-lab/issues/2) is pending. With both profiles enabled, the same Vault client obtains the startup login and new candidate leases on a fixed delay. Set `APP_VAULT_REFRESH_INTERVAL` (default `PT2M`) to change the delay. The client rereads the projected Kubernetes token for each acquisition. The schedule waits until each acquisition finishes before starting the next delay.
+
+The preview keeps the original startup pool and lets unused candidate leases expire under Vault's existing 10-minute TTL. Use the ordinary `vault` profile for the deployed lab until pool handoff is implemented. The local profile continues to use its existing database environment variables.
