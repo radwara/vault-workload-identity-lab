@@ -1,0 +1,183 @@
+package com.example.vaultpoc;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import com.zaxxer.hikari.HikariDataSource;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.scheduling.TaskScheduler;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class RotatingDataSourceTest {
+    private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
+    private static final Duration DRAIN = Duration.ofSeconds(20);
+    private final TaskScheduler scheduler = mock(TaskScheduler.class);
+
+    @Test
+    void checkedOutConnectionFinishesOnOldPoolWhileNewBorrowsUseNewPool() throws SQLException {
+        HikariDataSource old = pool();
+        HikariDataSource next = pool();
+        Connection oldConnection = connection();
+        Connection freshConnection = connection();
+        when(old.getConnection()).thenReturn(oldConnection);
+        Connection validation = connection();
+        when(next.getConnection()).thenReturn(validation, freshConnection);
+        when(oldConnection.getCatalog()).thenReturn("old");
+        when(freshConnection.getCatalog()).thenReturn("new");
+
+        try (RotatingDataSource source = rotating(old, next); Connection inFlight = source.getConnection()) {
+            source.accept(login());
+            verify(old, never()).close();
+            assertThat(inFlight.getCatalog()).isEqualTo("old");
+            try (Connection fresh = source.getConnection()) {
+                assertThat(fresh.getCatalog()).isEqualTo("new");
+            }
+            inFlight.close();
+            verify(old).close();
+            verify(next, never()).close();
+        }
+        verify(next).close();
+    }
+
+    @Test
+    void unsuccessfulAbortDoesNotReleaseAnOpenConnection() throws SQLException {
+        HikariDataSource old = pool();
+        HikariDataSource next = pool();
+        Connection oldConnection = connection();
+        Connection validation = connection();
+        Executor executor = Runnable::run;
+        SQLException failure = new SQLException("abort failed");
+        doThrow(failure).when(oldConnection).abort(executor);
+        when(old.getConnection()).thenReturn(oldConnection);
+        when(next.getConnection()).thenReturn(validation);
+
+        try (RotatingDataSource source = rotating(old, next); Connection inFlight = source.getConnection()) {
+            source.accept(login());
+            assertThatThrownBy(() -> inFlight.abort(executor)).isSameAs(failure);
+            verify(old, never()).close();
+            inFlight.close();
+            verify(old).close();
+        }
+    }
+
+    @Test
+    void borrowedConnectionHasIdentityEqualityAndUnwrapsToItself() throws SQLException {
+        HikariDataSource old = pool();
+        Connection delegate = connection();
+        when(old.getConnection()).thenReturn(delegate);
+        try (RotatingDataSource source = rotating(old, pool()); Connection wrapped = source.getConnection()) {
+            assertThat(wrapped.equals(wrapped)).isTrue();
+            assertThat(wrapped.equals(delegate)).isFalse();
+            assertThat(wrapped.hashCode()).isEqualTo(System.identityHashCode(wrapped));
+            assertThat(wrapped.isWrapperFor(Connection.class)).isTrue();
+            assertThat(wrapped.unwrap(Connection.class)).isSameAs(wrapped);
+        }
+    }
+
+    @Test
+    void invalidCandidateClosesAndLeavesOriginalPoolActive() throws SQLException {
+        HikariDataSource old = pool();
+        HikariDataSource candidate = pool();
+        Connection oldConnection = connection();
+        when(oldConnection.getCatalog()).thenReturn("old");
+        when(old.getConnection()).thenReturn(oldConnection);
+        when(candidate.getConnection()).thenThrow(new SQLException("validation failed"));
+
+        try (RotatingDataSource source = rotating(old, candidate)) {
+            assertThatThrownBy(() -> source.accept(login())).isInstanceOf(IllegalStateException.class);
+            verify(candidate).close();
+            verify(old, never()).close();
+            try (Connection connection = source.getConnection()) {
+                assertThat(connection.getCatalog()).isEqualTo("old");
+            }
+        }
+        verify(old).close();
+    }
+
+    @Test
+    void drainDeadlineClosesOldPoolAndShutdownClosesActivePool() throws SQLException {
+        HikariDataSource old = pool();
+        HikariDataSource next = pool();
+        Connection heldConnection = connection();
+        Connection validation = connection();
+        when(old.getConnection()).thenReturn(heldConnection);
+        when(next.getConnection()).thenReturn(validation);
+        ScheduledFuture<?> deadline = mock(ScheduledFuture.class);
+        doReturn(deadline).when(scheduler).schedule(any(Runnable.class), eq(NOW.plus(DRAIN)));
+
+        try (RotatingDataSource source = rotating(old, next); Connection held = source.getConnection()) {
+            source.accept(login());
+            ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
+            verify(scheduler).schedule(task.capture(), eq(NOW.plus(DRAIN)));
+            verify(old, never()).close();
+            task.getValue().run();
+            verify(old).close();
+        }
+        verify(next).close();
+    }
+
+    @Test
+    void doesNotCreateAnotherPoolWhileRetiringAndClosesBothOnShutdown() throws SQLException {
+        HikariDataSource old = pool();
+        HikariDataSource next = pool();
+        Connection oldConnection = connection();
+        Connection validation = connection();
+        when(old.getConnection()).thenReturn(oldConnection);
+        when(next.getConnection()).thenReturn(validation);
+        AtomicInteger created = new AtomicInteger();
+
+        try (RotatingDataSource source = new RotatingDataSource(old, login(), ignored -> {
+            created.incrementAndGet();
+            return next;
+        }, scheduler, Clock.fixed(NOW, ZoneOffset.UTC), DRAIN)) {
+            Connection inFlight = source.getConnection();
+            source.accept(login());
+            source.accept(login());
+            assertThat(created).hasValue(1);
+            source.close();
+            assertThatThrownBy(source::getConnection).isInstanceOf(SQLException.class);
+            inFlight.close();
+        }
+        verify(old).close();
+        verify(next).close();
+    }
+
+    private RotatingDataSource rotating(HikariDataSource initial, HikariDataSource candidate) {
+        return new RotatingDataSource(initial, login(), ignored -> candidate, scheduler,
+                Clock.fixed(NOW, ZoneOffset.UTC), DRAIN);
+    }
+
+    private static HikariDataSource pool() {
+        return mock(HikariDataSource.class);
+    }
+
+    private static Connection connection() throws SQLException {
+        Connection connection = mock(Connection.class);
+        when(connection.createStatement()).thenReturn(mock(Statement.class));
+        return connection;
+    }
+
+    private static VaultDatabaseLogin login() {
+        return new VaultDatabaseLogin("login", "test-password", "test-lease", Duration.ofMinutes(10),
+                NOW.plus(Duration.ofMinutes(10)));
+    }
+}
