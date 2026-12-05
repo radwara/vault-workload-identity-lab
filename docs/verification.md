@@ -112,7 +112,7 @@ set -o pipefail
 python3 vault/verify-live-rotation.py | tee /tmp/vault-live-rotation.txt
 ```
 
-The script creates a uniquely named preview pod, forwards its HTTP port to localhost, sends alternating POST and GET requests, and filters PostgreSQL sessions to that pod’s IP. It captures the baseline and two subsequent login generations. Each line shows a timestamp, pod UID, restart count, generation, and cumulative successful GET and POST counts. A generation is recorded once it is the only login with open sessions for the pod. This is the observed drain point. A brief overlap may finish between samples.
+The script creates a uniquely named preview pod, forwards its HTTP port to localhost, sends alternating POST and GET requests, and filters PostgreSQL sessions to that pod’s IP. It captures the baseline and two subsequent login generations. Each line shows a timestamp, pod UID, restart count, generation, and cumulative successful GET and POST counts. A generation is recorded when it is the only login with open sessions for the pod both before and after a successful POST and GET. This is the observed drain point. A brief overlap may finish between samples.
 
 The default interval is **120 seconds** and the observed tolerance is **±25 seconds**, to allow for startup, query sampling, candidate validation, and drain in a local cluster. Expect the same pod UID, zero restarts, two new generations, and a final line confirming every test record was retrieved. The script fails if any request fails, posts disappear, or the cadence or pod identity changes. It removes only its own uniquely marked records and temporary pod.
 
@@ -153,4 +153,15 @@ The test uses a **two-second refresh interval** and larger headroom values so it
 3. The pod reaches `Ready=False` before new database borrows are rejected.
 4. The script restores the pod’s access to Vault. The app makes and validates a new pool, the pod serves GET again, and the UID and restart count stay unchanged.
 
-The outage script requires Minikube to pull `python:3.12-alpine` for the isolated proxy. If either script is interrupted, check `kubectl --context vault-poc -n vault-lab get pods` and delete only the leftover pod named `vault-rotation-check-…` or `vault-outage-check-…` from that run. Do not restart the shared Vault pod for this test.
+The outage script requires Minikube to pull `python:3.12-alpine` for the isolated proxy. If either script is interrupted, check `kubectl --context vault-poc -n vault-lab get pods` and delete only the leftover pod named `vault-rotation-check-…` or `vault-outage-check-…` from that run. If the healthy run was terminated before cleanup, use the exact test record name printed at startup to remove only those records:
+
+```sh
+printf 'Enter the exact printed test record name: '
+IFS= read -r marker
+printf '%s\n' "$marker" | grep -Eq '^Vault rotation evidence [0-9a-f]{32}$' &&
+  kubectl --context vault-poc -n vault-lab exec postgres-0 -- \
+    psql -X -U postgres -d vault_poc -v ON_ERROR_STOP=1 \
+    -c "DELETE FROM projects WHERE name='$marker';"
+```
+
+Do not restart the shared Vault pod for this test.

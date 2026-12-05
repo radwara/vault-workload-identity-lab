@@ -79,15 +79,24 @@ def verify(name, url, marker, interval, cadence_tolerance):
     baselines = []
     posted = set()
     deadline = time.monotonic() + 2 * interval + 2 * cadence_tolerance + 20
-    while time.monotonic() < deadline:
+    def exercise_projects():
         posted.add(call_projects(url, marker)["id"])
         found = {project["id"] for project in call_projects(url) if project["name"] == marker}
         if not posted <= found:
             raise RuntimeError("A successful POST is missing from GET /projects")
 
-        logins = postgres("SELECT DISTINCT usename FROM pg_stat_activity "
-                          f"WHERE datname='vault_poc' AND client_addr='{ip}' AND usename LIKE 'v-%';").splitlines()
+    def pod_logins():
+        return postgres("SELECT DISTINCT usename FROM pg_stat_activity "
+                        f"WHERE datname='vault_poc' AND client_addr='{ip}' AND usename LIKE 'v-%';").splitlines()
+
+    while time.monotonic() < deadline:
+        exercise_projects()
+        logins = pod_logins()
         if len(logins) == 1 and logins[0] not in generations:
+            # Bracket real API traffic so a validation-only connection cannot count as a handoff.
+            exercise_projects()
+            if pod_logins() != logins:
+                continue
             login = logins[0]
             timestamp = time.monotonic()
             if baselines:
@@ -123,6 +132,7 @@ def main():
     unique = uuid.uuid4().hex
     name = "vault-rotation-check-" + unique[:8]
     marker = "Vault rotation evidence " + unique
+    print(f"Temporary pod: {name}; test record name: {marker}", flush=True)
     kubectl("create", "-f", "-", input=json.dumps(preview_pod(name, args.image, args.interval)))
     process = None
     try:
@@ -131,13 +141,20 @@ def main():
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         verify(name, forward_url(process), marker, args.interval, args.tolerance)
     finally:
-        if process is not None:
-            process.terminate()
-            process.wait(timeout=10)
         try:
-            postgres(f"DELETE FROM projects WHERE name='{marker}';")
+            if process is not None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
         finally:
-            kubectl("delete", "pod", name, "--wait=false")
+            try:
+                postgres(f"DELETE FROM projects WHERE name='{marker}';")
+            finally:
+                kubectl("delete", "pod", name, "--wait=false")
+
 
 
 if __name__ == "__main__":

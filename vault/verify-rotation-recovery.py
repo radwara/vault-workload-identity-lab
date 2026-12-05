@@ -107,6 +107,7 @@ def main():
         },
     }
     spec.setdefault("initContainers", []).append(sidecar)
+    print(f"Temporary pod: {name}", flush=True)
     call("create", "-f", "-", input=json.dumps({"apiVersion": "v1", "kind": "Pod",
                                                 "metadata": {"name": name}, "spec": spec}))
     port_forward = None
@@ -163,10 +164,17 @@ def main():
         require(state["metadata"]["uid"] == uid and app["restartCount"] == 0, "Pod changed or restarted")
         print("Vault restored; same pod recovered readiness and served requests without restarting.", flush=True)
     finally:
-        if port_forward is not None:
-            port_forward.terminate()
-            port_forward.wait(timeout=10)
-        call("delete", "pod", name, "--wait=false")
+        try:
+            if port_forward is not None:
+                port_forward.terminate()
+                try:
+                    port_forward.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    port_forward.kill()
+                    port_forward.wait(timeout=5)
+        finally:
+            call("delete", "pod", name, "--wait=false")
+
 
 
 if __name__ == "__main__":
