@@ -2,7 +2,6 @@ package com.example.vaultpoc;
 
 import java.time.Clock;
 import java.time.Duration;
-import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import org.slf4j.Logger;
@@ -11,6 +10,7 @@ import org.springframework.scheduling.TaskScheduler;
 
 final class VaultCredentialAcquisition {
     private static final Logger LOGGER = LoggerFactory.getLogger(VaultCredentialAcquisition.class);
+    private static final Duration MINIMUM_INTERVAL = Duration.ofSeconds(1);
     private static final Duration HANDOFF_HEADROOM = Duration.ofSeconds(30);
     private static final Duration LAB_LEASE = Duration.ofMinutes(10);
 
@@ -18,19 +18,19 @@ final class VaultCredentialAcquisition {
     private final TaskScheduler scheduler;
     private final Clock clock;
     private final Duration interval;
-    private final Consumer<VaultDatabaseLogin> candidateConsumer;
+    private final VaultLoginCandidateHandler candidateHandler;
 
     VaultCredentialAcquisition(Supplier<VaultDatabaseLogin> source, TaskScheduler scheduler, Clock clock,
-                               Duration interval, Consumer<VaultDatabaseLogin> candidateConsumer) {
-        if (interval.isNegative() || interval.isZero()
+                               Duration interval, VaultLoginCandidateHandler candidateHandler) {
+        if (interval.compareTo(MINIMUM_INTERVAL) < 0
                 || interval.compareTo(LAB_LEASE.minus(HANDOFF_HEADROOM)) >= 0) {
-            throw new IllegalArgumentException("The Vault refresh interval must be positive and leave at least 30 seconds of lease headroom");
+            throw new IllegalArgumentException("The Vault refresh interval must be at least 1 second and leave at least 30 seconds of lease headroom");
         }
         this.source = source;
         this.scheduler = scheduler;
         this.clock = clock;
         this.interval = interval;
-        this.candidateConsumer = candidateConsumer;
+        this.candidateHandler = candidateHandler;
     }
 
     VaultDatabaseLogin startupLogin() {
@@ -43,7 +43,7 @@ final class VaultCredentialAcquisition {
 
     private void refresh() {
         try {
-            candidateConsumer.accept(acquire());
+            candidateHandler.accept(acquire());
             LOGGER.info("Acquired a fresh Vault database login");
         } catch (RuntimeException exception) {
             LOGGER.warn("Vault database login refresh failed");

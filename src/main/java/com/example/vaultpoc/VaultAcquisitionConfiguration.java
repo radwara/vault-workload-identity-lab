@@ -3,6 +3,7 @@ package com.example.vaultpoc;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Optional;
 
 import com.zaxxer.hikari.HikariDataSource;
 import org.springframework.beans.factory.annotation.Value;
@@ -29,6 +30,7 @@ class VaultAcquisitionConfiguration {
     @Bean
     VaultCredentialAcquisition vaultCredentialAcquisition(
             ThreadPoolTaskScheduler vaultRefreshScheduler,
+            Optional<VaultLoginCandidateHandler> candidateHandler,
             @Value("${spring.cloud.vault.uri}") String vaultUri,
             @Value("${spring.cloud.vault.kubernetes.service-account-token-file}") Path tokenFile,
             @Value("${app.vault.refresh-interval:PT2M}") Duration interval) {
@@ -39,9 +41,10 @@ class VaultAcquisitionConfiguration {
         Clock clock = vaultRefreshScheduler.getClock();
         VaultDatabaseLoginClient source = new VaultDatabaseLoginClient(client, tokenFile, clock);
 
-        // Issue #2 will hand candidates to a replacement pool. Unused leases expire in Vault.
-        return new VaultCredentialAcquisition(source::acquire, vaultRefreshScheduler, clock, interval,
-                candidate -> {});
+        VaultLoginCandidateHandler handler = candidateHandler.orElse(candidate -> {
+            // Until the pool handoff is installed, Vault expires unclaimed leases.
+        });
+        return new VaultCredentialAcquisition(source::acquire, vaultRefreshScheduler, clock, interval, handler);
     }
 
     @Bean

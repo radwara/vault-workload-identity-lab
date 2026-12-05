@@ -44,8 +44,8 @@ class VaultCredentialAcquisitionTest {
         task.getValue().run();
         task.getValue().run();
 
-        assertThat(candidates).extracting(VaultDatabaseLogin::leaseId)
-                .containsExactly("lease-2", "lease-3");
+        assertThat(candidates).containsExactly(login(2, Duration.ofMinutes(10)), login(3, Duration.ofMinutes(10)));
+        assertThat(candidates.getFirst().toString()).doesNotContain("test-only-password", "lease-2");
     }
 
     @Test
@@ -74,12 +74,12 @@ class VaultCredentialAcquisitionTest {
             Duration lifetime = Duration.ofMinutes(10);
             return new VaultDatabaseLogin("login", "test-only-password", "lease", lifetime,
                     clock.instant().plus(lifetime));
-        }, scheduler, clock, Duration.ofMillis(25), candidate -> {});
+        }, scheduler, clock, Duration.ofSeconds(1), candidate -> {});
 
         try {
             acquisition.startRefresh();
             assertThat(firstRefresh.await(3, TimeUnit.SECONDS)).isTrue();
-            assertThat(nextRefresh.await(125, TimeUnit.MILLISECONDS)).isFalse();
+            assertThat(nextRefresh.await(1250, TimeUnit.MILLISECONDS)).isFalse();
             finishFirstRefresh.countDown();
             assertThat(nextRefresh.await(3, TimeUnit.SECONDS)).isTrue();
         } finally {
@@ -91,9 +91,11 @@ class VaultCredentialAcquisitionTest {
     @Test
     void rejectsInsufficientLeaseHeadroomAndInvalidTiming() {
         TaskScheduler scheduler = mock(TaskScheduler.class);
-        assertThatThrownBy(() -> new VaultCredentialAcquisition(
-                () -> login(1, Duration.ofMinutes(10)), scheduler, CLOCK, Duration.ZERO, candidate -> {}))
-                .isInstanceOf(IllegalArgumentException.class);
+        for (Duration invalid : List.of(Duration.ZERO, Duration.ofMillis(999), Duration.ofSeconds(570))) {
+            assertThatThrownBy(() -> new VaultCredentialAcquisition(
+                    () -> login(1, Duration.ofMinutes(10)), scheduler, CLOCK, invalid, candidate -> {}))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
 
         VaultCredentialAcquisition acquisition = new VaultCredentialAcquisition(
                 () -> login(1, Duration.ofMinutes(2)), scheduler, CLOCK, INTERVAL, candidate -> {});
