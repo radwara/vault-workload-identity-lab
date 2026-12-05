@@ -90,3 +90,67 @@ python3 vault/verify-database.py
 ## Workload identity checks recorded during cutover
 
 Vault accepted the `project-app` service account in `vault-lab` and rejected the `default` service account. A token issued to `project-app` received HTTP 403 when used to request an unrelated database credential path. These checks were recorded in the deployment verification; the screenshots above cover pod readiness, the application’s database session, and the database lease test.
+
+## Phase 2 — Verify rotation without replacing a pod
+
+This lab checks the running app’s JDBC connections. It uses a separate pod in `vault-poc` / `vault-lab` with the existing `project-app` workload identity and no change to the running Deployment. Run from the project root after completing the [Minikube setup](../README.md#5-run-the-containerized-lab-in-minikube).
+
+### 1. Build the verification image
+
+```sh
+kubectl --context vault-poc -n vault-lab get pods
+mvn clean verify
+minikube -p vault-poc image build -t vault-poc-app:phase-2-check .
+```
+
+If the in-memory Vault pod restarted, rerun the database and Kubernetes auth configuration scripts in the README before starting. Confirm the PostgreSQL pod is ready.
+
+### 2. Observe two rotations at the default interval
+
+```sh
+set -o pipefail
+python3 vault/verify-live-rotation.py | tee /tmp/vault-live-rotation.txt
+```
+
+The script creates a uniquely named preview pod, forwards its HTTP port to localhost, sends alternating POST and GET requests, and filters PostgreSQL sessions to that pod’s IP. It captures the baseline and two subsequent login generations. Each line shows a timestamp, pod UID, restart count, generation, and cumulative successful GET and POST counts. A generation is recorded once it is the only login with open sessions for the pod. This is the observed drain point. A brief overlap may finish between samples.
+
+The default interval is **120 seconds** and the observed tolerance is **±25 seconds**, to allow for startup, query sampling, candidate validation, and drain in a local cluster. Expect the same pod UID, zero restarts, two new generations, and a final line confirming every test record was retrieved. The script fails if any request fails, posts disappear, or the cadence or pod identity changes. It removes only its own uniquely marked records and temporary pod.
+
+To inspect a running test manually from another shell, use the temporary pod name from `kubectl get pods`:
+
+```sh
+kubectl --context vault-poc -n vault-lab get pods
+kubectl --context vault-poc -n vault-lab port-forward pod/<test-pod> 18081:8080
+# In another terminal:
+curl -fsS http://127.0.0.1:18081/readyz
+curl -fsS http://127.0.0.1:18081/projects
+curl -fsS -H 'Content-Type: application/json' -d '{"name":"Manual rotation check"}' \
+  http://127.0.0.1:18081/projects
+kubectl --context vault-poc -n vault-lab get pod <test-pod> -o wide
+kubectl --context vault-poc -n vault-lab exec postgres-0 -- \
+  psql -X -U postgres -d vault_poc -c "
+    SELECT usename, count(*) AS connections
+    FROM pg_stat_activity
+    WHERE datname = 'vault_poc' AND client_addr = '<test-pod-ip>' AND usename LIKE 'v-%'
+    GROUP BY usename;
+  "
+```
+
+Substitute the pod name and IP before running these commands. A manually created record is outside the automated cleanup.
+
+### 3. Verify failure and recovery
+
+```sh
+python3 vault/verify-rotation-recovery.py | tee /tmp/vault-rotation-recovery.txt
+```
+
+The temporary pod uses a loopback proxy to simulate a bad candidate password and to interrupt only that pod’s requests to Vault. The proxy forwards valid requests while keeping Vault tokens and passwords out of its output. Shared Vault continues running, and its configuration and lease policy stay unchanged.
+
+The test uses a **two-second refresh interval** and larger headroom values so it reaches the readiness and connection cutoffs quickly. Expect these results:
+
+1. A bad candidate increments the handoff failure counter while GET still works on the current login.
+2. With Vault requests blocked, the acquisition failure counter increments and the current login continues serving temporarily.
+3. The pod reaches `Ready=False` before new database borrows are rejected.
+4. The script restores the pod’s access to Vault. The app makes and validates a new pool, the pod serves GET again, and the UID and restart count stay unchanged.
+
+The outage script requires Minikube to pull `python:3.12-alpine` for the isolated proxy. If either script is interrupted, check `kubectl --context vault-poc -n vault-lab get pods` and delete only the leftover pod named `vault-rotation-check-…` or `vault-outage-check-…` from that run. Do not restart the shared Vault pod for this test.
