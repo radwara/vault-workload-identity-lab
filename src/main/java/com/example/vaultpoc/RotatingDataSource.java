@@ -138,20 +138,43 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
         AtomicBoolean released = new AtomicBoolean();
         return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
                 new Class<?>[] {Connection.class}, (proxy, method, arguments) -> {
-                    boolean endsBorrow = method.getName().equals("close") || method.getName().equals("abort");
+                    String name = method.getName();
+                    if (method.getDeclaringClass() == Object.class) {
+                        return switch (name) {
+                            case "equals" -> proxy == arguments[0];
+                            case "hashCode" -> System.identityHashCode(proxy);
+                            default -> "Pooled JDBC connection";
+                        };
+                    }
+                    if ((name.equals("unwrap") || name.equals("isWrapperFor"))
+                            && ((Class<?>) arguments[0]).isInstance(proxy)) {
+                        return name.equals("unwrap") ? proxy : true;
+                    }
+
+                    boolean endsBorrow = name.equals("close") || name.equals("abort");
+                    boolean finished = false;
                     try {
-                        if (method.getName().equals("unwrap") && ((Class<?>) arguments[0]).isInstance(proxy)) {
-                            return proxy;
-                        }
-                        return method.invoke(connection, arguments);
+                        Object result = method.invoke(connection, arguments);
+                        finished = endsBorrow;
+                        return result;
                     } catch (InvocationTargetException exception) {
+                        finished = endsBorrow && delegateIsClosed(connection);
                         throw exception.getCause();
                     } finally {
-                        if (endsBorrow && released.compareAndSet(false, true)) {
+                        if (finished && released.compareAndSet(false, true)) {
                             release(generation);
                         }
                     }
                 });
+    }
+
+    private static boolean delegateIsClosed(Connection connection) {
+        try {
+            return connection.isClosed();
+        } catch (SQLException | RuntimeException ignored) {
+            // Keep the borrow until a confirmed close or the drain deadline.
+            return false;
+        }
     }
 
     private void release(Generation generation) {

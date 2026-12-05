@@ -7,6 +7,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -20,6 +21,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -54,6 +56,41 @@ class RotatingDataSourceTest {
             verify(next, never()).close();
         }
         verify(next).close();
+    }
+
+    @Test
+    void unsuccessfulAbortDoesNotReleaseAnOpenConnection() throws SQLException {
+        HikariDataSource old = pool();
+        HikariDataSource next = pool();
+        Connection oldConnection = connection();
+        Connection validation = connection();
+        Executor executor = Runnable::run;
+        SQLException failure = new SQLException("abort failed");
+        doThrow(failure).when(oldConnection).abort(executor);
+        when(old.getConnection()).thenReturn(oldConnection);
+        when(next.getConnection()).thenReturn(validation);
+
+        try (RotatingDataSource source = rotating(old, next); Connection inFlight = source.getConnection()) {
+            source.accept(login());
+            assertThatThrownBy(() -> inFlight.abort(executor)).isSameAs(failure);
+            verify(old, never()).close();
+            inFlight.close();
+            verify(old).close();
+        }
+    }
+
+    @Test
+    void borrowedConnectionHasIdentityEqualityAndUnwrapsToItself() throws SQLException {
+        HikariDataSource old = pool();
+        Connection delegate = connection();
+        when(old.getConnection()).thenReturn(delegate);
+        try (RotatingDataSource source = rotating(old, pool()); Connection wrapped = source.getConnection()) {
+            assertThat(wrapped.equals(wrapped)).isTrue();
+            assertThat(wrapped.equals(delegate)).isFalse();
+            assertThat(wrapped.hashCode()).isEqualTo(System.identityHashCode(wrapped));
+            assertThat(wrapped.isWrapperFor(Connection.class)).isTrue();
+            assertThat(wrapped.unwrap(Connection.class)).isSameAs(wrapped);
+        }
     }
 
     @Test
