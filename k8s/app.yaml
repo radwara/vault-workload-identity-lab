@@ -37,8 +37,11 @@ spec:
               mountPath: /var/run/secrets/vault
               readOnly: true
           readinessProbe:
+            periodSeconds: 2
+            failureThreshold: 1
+            timeoutSeconds: 1
             httpGet:
-              path: /projects
+              path: /readyz
               port: 8080
       volumes:
         - name: vault-identity
