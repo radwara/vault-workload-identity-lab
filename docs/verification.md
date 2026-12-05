@@ -93,6 +93,8 @@ Vault accepted the `project-app` service account in `vault-lab` and rejected the
 
 ## Phase 2 — Verify rotation without replacing a pod
 
+See the [recorded Phase 2 test output](evidence/phase-2-rotation.md) for the observed timings, request counts, and recovery results.
+
 This lab checks the running app’s JDBC connections. It uses a separate pod in `vault-poc` / `vault-lab` with the existing `project-app` workload identity and no change to the running Deployment. Run from the project root after completing the [Minikube setup](../README.md#5-run-the-containerized-lab-in-minikube).
 
 ### 1. Build the verification image
