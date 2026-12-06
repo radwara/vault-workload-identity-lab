@@ -170,14 +170,15 @@ Do not restart the shared Vault pod for this test.
 
 ## Scrape API and JDBC metrics
 
-After deploying an app image with observability enabled, forward the management port from an individual app pod:
+Build the `vault-poc-app:0.3.0` image before applying the [app manifest](../k8s/app.yaml). Follow the [Minikube build steps](../README.md#5-run-the-containerized-lab-in-minikube). After the rollout completes, forward both ports from the same app pod:
 
 ```sh
-kubectl --context vault-poc -n vault-lab get pods -l app=project-app
-kubectl --context vault-poc -n vault-lab port-forward deployment/project-app 19090:9090
+pod=$(kubectl --context vault-poc -n vault-lab get pods -l app=project-app \
+  --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
+kubectl --context vault-poc -n vault-lab port-forward "pod/$pod" 18080:8080 19090:9090
 ```
 
-Call GET and POST /projects through the regular application port. From another shell, scrape the metrics:
+In another shell, call GET and POST /projects on port 18080, then scrape port 19090:
 
 ```sh
 curl -fsS http://127.0.0.1:19090/actuator/prometheus |

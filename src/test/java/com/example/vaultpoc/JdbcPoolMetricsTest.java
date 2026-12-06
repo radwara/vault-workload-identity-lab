@@ -7,6 +7,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import javax.sql.DataSource;
 
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.HikariPoolMXBean;
@@ -15,6 +19,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.scheduling.TaskScheduler;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -63,6 +69,43 @@ class JdbcPoolMetricsTest {
             assertThat(measure(registry, "active", "active")).isEqualTo(3);
             assertThat(measure(registry, "pending", "active")).isEqualTo(2);
             assertThat(measure(registry, "max", "retiring")).isZero();
+        } finally {
+            registry.close();
+        }
+    }
+
+    @Test
+    void realHikariPoolReportsABorrowerWaitingUntilTheHeldConnectionReturns() throws Exception {
+        DataSource delegate = mock(DataSource.class);
+        Connection physical = mock(Connection.class);
+        when(physical.isValid(anyInt())).thenReturn(true);
+        when(physical.getAutoCommit()).thenReturn(true);
+        when(delegate.getConnection()).thenReturn(physical);
+
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        try (var executor = Executors.newSingleThreadExecutor();
+             HikariDataSource pool = new HikariDataSource()) {
+            pool.setDataSource(delegate);
+            pool.setMaximumPoolSize(1);
+            pool.setMinimumIdle(0);
+            pool.setConnectionTimeout(5_000);
+            new JdbcPoolMetrics(() -> pool).bindTo(registry);
+
+            try (Connection held = pool.getConnection()) {
+                var borrower = executor.submit(() -> {
+                    try (Connection connection = pool.getConnection()) {
+                        return !connection.isClosed();
+                    }
+                });
+                await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> {
+                    assertThat(measure(registry, "active", "active")).isEqualTo(1);
+                    assertThat(measure(registry, "max", "active")).isEqualTo(1);
+                    assertThat(measure(registry, "pending", "active")).isEqualTo(1);
+                });
+                held.close();
+                assertThat(borrower.get(3, TimeUnit.SECONDS)).isTrue();
+                assertThat(measure(registry, "pending", "active")).isZero();
+            }
         } finally {
             registry.close();
         }

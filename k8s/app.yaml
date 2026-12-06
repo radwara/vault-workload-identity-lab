@@ -21,7 +21,7 @@ spec:
       serviceAccountName: project-app
       containers:
         - name: app
-          image: vault-poc-app:0.2.0
+          image: vault-poc-app:0.3.0
           imagePullPolicy: Never
           ports:
             - containerPort: 8080
