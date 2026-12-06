@@ -1,0 +1,478 @@
+{
+  "uid": "vault-lab-golden-signals",
+  "title": "Vault lab · API health and credential rotation",
+  "description": "Compare Spring Boot API health, JDBC pool capacity, and Vault credential rotation across app pods.",
+  "schemaVersion": 39,
+  "editable": false,
+  "tags": [
+    "vault-lab"
+  ],
+  "refresh": "10s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "API golden signals",
+      "type": "row",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 2,
+      "title": "Request latency",
+      "description": "Latency for GET and POST /projects, aggregated over pods.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vault-lab-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(http_server_requests_seconds_bucket{job=\"vault-project-app\",uri=\"/projects\"}[$__rate_interval])))",
+          "instant": false,
+          "range": true,
+          "legendFormat": "p50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{job=\"vault-project-app\",uri=\"/projects\"}[$__rate_interval])))",
+          "instant": false,
+          "range": true,
+          "legendFormat": "p95"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_requests_seconds_bucket{job=\"vault-project-app\",uri=\"/projects\"}[$__rate_interval])))",
+          "instant": false,
+          "range": true,
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Request throughput",
+      "description": "GET and POST /projects requests per second.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vault-lab-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 1,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (method) (rate(http_server_requests_seconds_count{job=\"vault-project-app\",uri=\"/projects\"}[$__rate_interval]))",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{method}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "HTTP error rate",
+      "description": "Share of requests by error class. No value when there is no traffic.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vault-lab-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 1,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum(rate(http_server_requests_seconds_count{job=\"vault-project-app\",uri=\"/projects\",status=~\"5..\"}[$__rate_interval])) or (0 * sum(rate(http_server_requests_seconds_count{job=\"vault-project-app\",uri=\"/projects\"}[$__rate_interval])))) / (sum(rate(http_server_requests_seconds_count{job=\"vault-project-app\",uri=\"/projects\"}[$__rate_interval])) > 0)",
+          "instant": false,
+          "range": true,
+          "legendFormat": "5xx"
+        },
+        {
+          "refId": "B",
+          "expr": "(sum(rate(http_server_requests_seconds_count{job=\"vault-project-app\",uri=\"/projects\",status=~\"4..\"}[$__rate_interval])) or (0 * sum(rate(http_server_requests_seconds_count{job=\"vault-project-app\",uri=\"/projects\"}[$__rate_interval])))) / (sum(rate(http_server_requests_seconds_count{job=\"vault-project-app\",uri=\"/projects\"}[$__rate_interval])) > 0)",
+          "instant": false,
+          "range": true,
+          "legendFormat": "4xx"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "JDBC connections in use vs capacity",
+      "description": "Connections borrowed compared with the pool limit per pod and role.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vault-lab-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "vaultpoc_jdbc_connections_active{job=\"vault-project-app\"}",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{pod}} {{pool_role}} in use"
+        },
+        {
+          "refId": "B",
+          "expr": "vaultpoc_jdbc_connections_max{job=\"vault-project-app\"}",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{pod}} {{pool_role}} max"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "JDBC borrows waiting",
+      "description": "Pending borrows per pool. Sustained nonzero values indicate saturation.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vault-lab-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 9,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "vaultpoc_jdbc_connections_pending{job=\"vault-project-app\"}",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{pod}} {{pool_role}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Vault credential rotation",
+      "type": "row",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 8,
+      "title": "Successful credential changes",
+      "description": "Validated pool activations in the selected range. Calculated per series before summing.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vault-lab-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "round(sum(increase(vaultpoc_rotation_activations_total{job=\"vault-project-app\"}[$__range])))",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Last successful rotation",
+      "description": "Most recent observed activation in the selected range.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vault-lab-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 18,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsIso"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(max(max_over_time(vaultpoc_rotation_last_activation_timestamp_seconds{job=\"vault-project-app\"}[$__range])) > 0) * 1000",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Pool drain timeouts",
+      "description": "Forced drain deadlines reached in the selected range.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vault-lab-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 18,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "round(sum(increase(vaultpoc_rotation_drain_timeouts_total{job=\"vault-project-app\"}[$__range])))",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Active login lease remaining",
+      "description": "Countdown per pod. Available when the rotation preview is enabled.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vault-lab-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 23,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "vaultpoc_rotation_lease_remaining_seconds{job=\"vault-project-app\"}",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{pod}}"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Rotation failures by stage",
+      "description": "Recent failures per minute for credential acquisition, pool handoff, or drain.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vault-lab-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 23,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (stage) (rate(vaultpoc_rotation_failures_total{job=\"vault-project-app\"}[$__rate_interval])) * 60",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{stage}}"
+        }
+      ]
+    }
+  ]
+}
