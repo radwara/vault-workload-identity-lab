@@ -7,6 +7,6 @@ import java.util.UUID;
 record RotationEvent(int schemaVersion, UUID rotationId, Instant occurredAt, String pod,
                      Outcome outcome, RotationTelemetry.Stage failureStage) {
     enum Outcome {
-        ATTEMPTED, ACTIVATED, FAILED, RETRY_SCHEDULED, DRAINED, DRAIN_TIMED_OUT
+        ATTEMPTED, ACTIVATED, FAILED, RETRY_SCHEDULED, DRAINED, DRAIN_TIMED_OUT, DRAIN_FAILED
     }
 }

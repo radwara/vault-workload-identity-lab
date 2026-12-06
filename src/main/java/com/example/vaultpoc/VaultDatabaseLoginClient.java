@@ -6,7 +6,6 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Map;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import org.springframework.web.client.RestClient;
@@ -27,7 +26,7 @@ final class VaultDatabaseLoginClient {
         try {
             Authentication authentication = client.post()
                     .uri("/v1/auth/kubernetes/login")
-                    .body(Map.of("role", "project-app", "jwt", Files.readString(tokenFile).strip()))
+                    .body(new KubernetesLogin("project-app", Files.readString(tokenFile).strip()))
                     .retrieve().body(Authentication.class);
             if (authentication == null || authentication.auth() == null || blank(authentication.auth().token())) {
                 throw new IllegalStateException("Vault did not return a Kubernetes session token");
@@ -55,8 +54,34 @@ final class VaultDatabaseLoginClient {
         return value == null || value.isBlank();
     }
 
-    record Authentication(Session auth) {}
-    record Session(@JsonProperty("client_token") String token) {}
-    record Lease(@JsonProperty("lease_id") String id, @JsonProperty("lease_duration") long seconds, Credentials data) {}
-    record Credentials(String username, String password) {}
+    private record KubernetesLogin(String role, String jwt) {
+        @Override
+        public String toString() {
+            return "KubernetesLogin[redacted]";
+        }
+    }
+
+    private record Authentication(Session auth) {}
+
+    private record Session(@JsonProperty("client_token") String token) {
+        @Override
+        public String toString() {
+            return "Session[redacted]";
+        }
+    }
+
+    private record Lease(@JsonProperty("lease_id") String id, @JsonProperty("lease_duration") long seconds,
+                         Credentials data) {
+        @Override
+        public String toString() {
+            return "Lease[redacted]";
+        }
+    }
+
+    private record Credentials(String username, String password) {
+        @Override
+        public String toString() {
+            return "Credentials[redacted]";
+        }
+    }
 }

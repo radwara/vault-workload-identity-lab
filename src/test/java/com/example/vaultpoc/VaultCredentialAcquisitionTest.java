@@ -118,7 +118,7 @@ class VaultCredentialAcquisitionTest {
                     if (validations.incrementAndGet() == 1) {
                         throw new IllegalStateException("synthetic-database-password-from-failure");
                     }
-                    telemetry.activated(id);
+                    telemetry.publishActivation(telemetry.recordActivation(id));
                 }, () -> Duration.ofMinutes(5), READINESS, telemetry);
 
         acquisition.startupLogin();

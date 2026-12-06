@@ -28,13 +28,14 @@ class RotationTelemetryTest {
 
         try {
             UUID first = telemetry.attempt();
-            telemetry.activated(first);
-            telemetry.drained(first, false);
+            telemetry.publishActivation(telemetry.recordActivation(first));
+            telemetry.drained(first, RotationEvent.Outcome.DRAINED);
             UUID rejected = telemetry.attempt();
             telemetry.failed(rejected, RotationTelemetry.Stage.HANDOFF, 1, 350);
             UUID second = telemetry.attempt();
-            telemetry.activated(second);
-            telemetry.drained(second, true);
+            telemetry.publishActivation(telemetry.recordActivation(second));
+            telemetry.recordDrainTimeout();
+            telemetry.drained(second, RotationEvent.Outcome.DRAIN_TIMED_OUT);
 
             assertThat(registry.get("vaultpoc.rotation.attempts").functionCounter().count()).isEqualTo(3);
             assertThat(registry.get("vaultpoc.rotation.activations").functionCounter().count()).isEqualTo(2);

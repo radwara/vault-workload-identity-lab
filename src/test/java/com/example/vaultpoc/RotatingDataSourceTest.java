@@ -8,7 +8,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -22,6 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -196,6 +200,44 @@ class RotatingDataSourceTest {
             try (Connection connection = source.getConnection()) {
                 assertThat(connection).isNotNull();
             }
+        }
+    }
+
+    @Test
+    void oldPoolCanCloseWhileActivationLoggingIsBlockedButDrainIsReportedAfterward() throws Exception {
+        HikariDataSource old = pool();
+        HikariDataSource next = pool();
+        Connection oldConnection = connection();
+        Connection newConnection = connection();
+        when(old.getConnection()).thenReturn(oldConnection);
+        when(next.getConnection()).thenReturn(newConnection);
+        UUID id = UUID.randomUUID();
+        RotationTelemetry telemetry = mock(RotationTelemetry.class);
+        CountDownLatch activationStarted = new CountDownLatch(1);
+        CountDownLatch allowActivationLog = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            activationStarted.countDown();
+            if (!allowActivationLog.await(5, TimeUnit.SECONDS)) {
+                throw new AssertionError("Activation logging stayed blocked");
+            }
+            return null;
+        }).when(telemetry).publishActivation(any());
+
+        try (var executor = Executors.newSingleThreadExecutor();
+             RotatingDataSource source = new RotatingDataSource(old, login(), ignored -> next, scheduler,
+                     Clock.fixed(NOW, ZoneOffset.UTC), DRAIN, READINESS, CUTOFF, Duration.ofMinutes(2), telemetry);
+             Connection held = source.getConnection()) {
+            var rotation = executor.submit(() -> source.accept(login(), id));
+            try {
+                assertThat(activationStarted.await(3, TimeUnit.SECONDS)).isTrue();
+                held.close();
+                verify(old).close();
+                verify(telemetry, never()).drained(id, RotationEvent.Outcome.DRAINED);
+            } finally {
+                allowActivationLog.countDown();
+            }
+            rotation.get(3, TimeUnit.SECONDS);
+            verify(telemetry).drained(id, RotationEvent.Outcome.DRAINED);
         }
     }
 

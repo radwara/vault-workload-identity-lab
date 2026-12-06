@@ -33,3 +33,6 @@ logging:
   structured:
     format:
       console: logstash
+  level:
+    com.zaxxer.hikari: "OFF"
+    org.springframework.web.client: INFO

@@ -77,6 +77,7 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
             try {
                 validate(candidate);
                 Generation previous;
+                RotationEvent activation;
                 synchronized (state) {
                     Instant now = clock.instant();
                     if (!login.expiresAt().isAfter(now.plus(minimumActiveLifetime))) {
@@ -93,8 +94,9 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
                     retiring = previous;
                     active = new Generation(candidate, login.expiresAt());
                     installed = true;
+                    activation = telemetry.recordActivation(rotationId);
                 }
-                telemetry.activated(rotationId);
+                publishActivation(previous, activation);
                 finishDrain(previous, false);
             } catch (SQLException exception) {
                 throw new IllegalStateException("Candidate database pool could not query projects");
@@ -228,29 +230,54 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
         }
     }
 
+    private void publishActivation(Generation previous, RotationEvent activation) {
+        try {
+            telemetry.publishActivation(activation);
+        } finally {
+            RotationEvent.Outcome earlyDrain;
+            synchronized (state) {
+                previous.activationPublished = true;
+                earlyDrain = previous.earlyDrain;
+            }
+            if (earlyDrain != null) {
+                telemetry.drained(previous.retirementId, earlyDrain);
+            }
+        }
+    }
+
     private void finishDrain(Generation generation, boolean force) {
         boolean report;
-        boolean timedOut;
+        RotationEvent.Outcome outcome;
         synchronized (state) {
             if (retiring != generation || generation.closing || (!force && generation.borrowers > 0)) {
                 return;
             }
             generation.closing = true;
             report = !closed;
-            timedOut = force && generation.borrowers > 0;
+            boolean timedOut = report && force && generation.borrowers > 0;
+            outcome = timedOut ? RotationEvent.Outcome.DRAIN_TIMED_OUT : RotationEvent.Outcome.DRAINED;
+            if (timedOut) {
+                telemetry.recordDrainTimeout();
+            }
             if (generation.deadline != null) {
                 generation.deadline.cancel(false);
             }
         }
         try {
             generation.pool.close();
-            if (report) {
-                telemetry.drained(generation.retirementId, timedOut);
+        } catch (RuntimeException failure) {
+            outcome = RotationEvent.Outcome.DRAIN_FAILED;
+        }
+        boolean publish;
+        synchronized (state) {
+            retiring = null;
+            publish = report && generation.activationPublished;
+            if (report && !publish) {
+                generation.earlyDrain = outcome;
             }
-        } finally {
-            synchronized (state) {
-                retiring = null;
-            }
+        }
+        if (publish) {
+            telemetry.drained(generation.retirementId, outcome);
         }
     }
 
@@ -275,6 +302,8 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
         private boolean closing;
         private ScheduledFuture<?> deadline;
         private UUID retirementId;
+        private boolean activationPublished;
+        private RotationEvent.Outcome earlyDrain;
 
         private Generation(HikariDataSource pool, Instant expiresAt) {
             this.pool = pool;

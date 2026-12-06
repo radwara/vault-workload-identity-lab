@@ -27,6 +27,7 @@ final class RotationTelemetry implements MeterBinder {
     private final LongAdder acquisitionFailures = new LongAdder();
     private final LongAdder handoffFailures = new LongAdder();
     private final LongAdder drainTimeouts = new LongAdder();
+    private final LongAdder drainFailures = new LongAdder();
     private final AtomicLong lastActivation = new AtomicLong();
 
     RotationTelemetry(Clock clock, String pod, LongSupplier leaseRemaining) {
@@ -42,12 +43,15 @@ final class RotationTelemetry implements MeterBinder {
         return id;
     }
 
-    void activated(UUID id) {
+    RotationEvent recordActivation(UUID id) {
         Instant now = clock.instant();
         activations.increment();
         lastActivation.set(now.getEpochSecond());
-        log(new RotationEvent(1, id, now, pod, RotationEvent.Outcome.ACTIVATED, null))
-                .log("Activated a fresh Vault database connection pool");
+        return new RotationEvent(1, id, now, pod, RotationEvent.Outcome.ACTIVATED, null);
+    }
+
+    void publishActivation(RotationEvent activation) {
+        log(activation).log("Activated a fresh Vault database connection pool");
     }
 
     void failed(UUID id, Stage stage, long delay, long timeUntilCutoff) {
@@ -59,12 +63,17 @@ final class RotationTelemetry implements MeterBinder {
                 .log("Vault rotation retry scheduled");
     }
 
-    void drained(UUID id, boolean timedOut) {
-        if (timedOut) {
-            drainTimeouts.increment();
+    void recordDrainTimeout() {
+        drainTimeouts.increment();
+    }
+
+    void drained(UUID id, RotationEvent.Outcome outcome) {
+        if (outcome == RotationEvent.Outcome.DRAIN_FAILED) {
+            drainFailures.increment();
+            event(id, outcome, Stage.DRAIN).log("Retiring database pool cleanup failed");
+        } else {
+            event(id, outcome, null).log("Retiring database pool closed");
         }
-        event(id, timedOut ? RotationEvent.Outcome.DRAIN_TIMED_OUT : RotationEvent.Outcome.DRAINED, null)
-                .log("Retiring database pool closed");
     }
 
     VaultCredentialAcquisition.Statistics statistics() {
@@ -97,7 +106,11 @@ final class RotationTelemetry implements MeterBinder {
     }
 
     private LongAdder failures(Stage stage) {
-        return stage == Stage.ACQUISITION ? acquisitionFailures : handoffFailures;
+        return switch (stage) {
+            case ACQUISITION -> acquisitionFailures;
+            case HANDOFF -> handoffFailures;
+            case DRAIN -> drainFailures;
+        };
     }
 
     private LoggingEventBuilder event(UUID id, RotationEvent.Outcome outcome, Stage stage) {
@@ -120,6 +133,6 @@ final class RotationTelemetry implements MeterBinder {
     }
 
     enum Stage {
-        ACQUISITION, HANDOFF
+        ACQUISITION, HANDOFF, DRAIN
     }
 }
