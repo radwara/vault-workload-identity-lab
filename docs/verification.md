@@ -170,7 +170,7 @@ Do not restart the shared Vault pod for this test.
 
 ## Scrape API and JDBC metrics
 
-Build the `vault-poc-app:0.3.0` image before applying the [app manifest](../k8s/app.yaml). Follow the [Minikube build steps](../README.md#5-run-the-containerized-lab-in-minikube). After the rollout completes, forward both ports from the same app pod:
+Build the `vault-poc-app:0.4.0` image before applying the [app manifest](../k8s/app.yaml). Follow the [Minikube build steps](../README.md#5-run-the-containerized-lab-in-minikube). After the rollout completes, forward both ports from the same app pod:
 
 ```sh
 pod=$(kubectl --context vault-poc -n vault-lab get pods -l app=project-app \
@@ -188,3 +188,24 @@ curl -fsS http://127.0.0.1:19090/actuator/prometheus |
 - HTTP counts and latency buckets are scoped to GET and POST /projects. The counts are split by response status, and buckets support calculating latency percentiles.
 - The app exports active connections, maximum connections, and pending borrows for the fixed pool roles active and retiring. A missing retiring pool reports zero.
 - Kubernetes lets Prometheus scrape pod port 9090 inside the cluster. The application Service still exposes only port 8080. For direct local runs, the metrics listener binds to loopback by default.
+
+## Inspect credential rotation telemetry
+
+Build and deploy the current image with the opt-in profiles `vault,vault-acquisition`. Forward the management port as above. Scrape the rotation metrics:
+
+```sh
+curl -fsS http://127.0.0.1:19090/actuator/prometheus | rg '^vaultpoc_rotation_'
+```
+
+The output includes attempts, pool activations, failures by stage, drain timeouts, remaining lease seconds, and the last successful activation timestamp in Unix seconds. The last activation timestamp is zero until the first successful handoff. The startup login does not increment the rotation counters.
+
+To follow the structured logs for one app pod:
+
+```sh
+kubectl --context vault-poc -n vault-lab logs "pod/$pod" -c app -f |
+  jq -c 'select(.event_type == "credential_rotation")'
+```
+
+Match attempted, activated or failed, retry scheduled, and drained events by the generated `rotation_id`. Events include a schema version, UTC event time, pod name, outcome, and a failure stage when applicable. The generated ID appears in logs only. Credential values and Vault lease IDs never enter the event schema.
+
+The preview keeps Spring's HTTP client diagnostics at INFO and disables raw Hikari, PostgreSQL driver, and JDK HTTP wire diagnostics so a broader DEBUG setting cannot expose connection details. Rotation failures still appear in the structured application events.

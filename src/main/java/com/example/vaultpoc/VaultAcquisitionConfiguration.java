@@ -31,9 +31,18 @@ class VaultAcquisitionConfiguration {
     }
 
     @Bean
+    RotationTelemetry rotationTelemetry(ThreadPoolTaskScheduler vaultRefreshScheduler,
+                                        ObjectProvider<RotatingDataSource> dataSource,
+                                        @Value("${POD_NAME:${HOSTNAME:local}}") String podName) {
+        return new RotationTelemetry(vaultRefreshScheduler.getClock(), podName,
+                () -> dataSource.getObject().leaseStatus().leaseRemainingSeconds());
+    }
+
+    @Bean
     VaultCredentialAcquisition vaultCredentialAcquisition(
             ThreadPoolTaskScheduler vaultRefreshScheduler,
             ObjectProvider<RotatingDataSource> dataSource,
+            RotationTelemetry telemetry,
             @Value("${spring.cloud.vault.uri}") String vaultUri,
             @Value("${spring.cloud.vault.kubernetes.service-account-token-file}") Path tokenFile,
             @Value("${app.vault.refresh-interval:PT2M}") Duration interval,
@@ -46,13 +55,13 @@ class VaultAcquisitionConfiguration {
         VaultDatabaseLoginClient source = new VaultDatabaseLoginClient(client, tokenFile, clock);
 
         return new VaultCredentialAcquisition(source::acquire, vaultRefreshScheduler, clock, interval,
-                candidate -> dataSource.getObject().accept(candidate),
-                () -> dataSource.getObject().leaseStatus().timeUntilCutoff(), readinessHeadroom);
+                (candidate, rotationId) -> dataSource.getObject().accept(candidate, rotationId),
+                () -> dataSource.getObject().leaseStatus().timeUntilCutoff(), readinessHeadroom, telemetry);
     }
 
     @Bean
     RotatingDataSource dataSource(DataSourceProperties properties, VaultCredentialAcquisition acquisition,
-                                  ThreadPoolTaskScheduler vaultRefreshScheduler,
+                                  ThreadPoolTaskScheduler vaultRefreshScheduler, RotationTelemetry telemetry,
                                   @Value("${app.vault.readiness-headroom:PT30S}") Duration readinessHeadroom,
                                   @Value("${app.vault.cutoff-headroom:PT10S}") Duration cutoffHeadroom,
                                   @Value("${app.vault.refresh-interval:PT2M}") Duration refreshInterval) {
@@ -68,7 +77,7 @@ class VaultAcquisitionConfiguration {
         try {
             RotatingDataSource.validate(initial);
             RotatingDataSource source = new RotatingDataSource(initial, login, poolFactory, vaultRefreshScheduler,
-                    vaultRefreshScheduler.getClock(), Duration.ofSeconds(20), readinessHeadroom, cutoffHeadroom, refreshInterval);
+                    vaultRefreshScheduler.getClock(), Duration.ofSeconds(20), readinessHeadroom, cutoffHeadroom, refreshInterval, telemetry);
             if (!login.expiresAt().isAfter(vaultRefreshScheduler.getClock().instant()
                     .plus(refreshInterval).plus(readinessHeadroom))) {
                 throw new IllegalStateException("Startup database lease lacks readiness headroom");

@@ -8,18 +8,16 @@ import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.UUID;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
 import com.zaxxer.hikari.HikariDataSource;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.datasource.AbstractDataSource;
 import org.springframework.scheduling.TaskScheduler;
 
 final class RotatingDataSource extends AbstractDataSource implements VaultLoginCandidateHandler, AutoCloseable {
-    private static final Logger LOGGER = LoggerFactory.getLogger(RotatingDataSource.class);
 
     private final Object state = new Object();
     private final Object rotation = new Object();
@@ -30,7 +28,7 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
     private final Duration readinessHeadroom;
     private final Duration cutoffHeadroom;
     private final Duration minimumActiveLifetime;
-    private long drainTimeouts;
+    private final RotationTelemetry telemetry;
 
     private Generation active;
     private Generation retiring;
@@ -39,7 +37,8 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
     RotatingDataSource(HikariDataSource initialPool, VaultDatabaseLogin login,
                        Function<VaultDatabaseLogin, HikariDataSource> poolFactory,
                        TaskScheduler scheduler, Clock clock, Duration drainTimeout,
-                       Duration readinessHeadroom, Duration cutoffHeadroom, Duration refreshInterval) {
+                       Duration readinessHeadroom, Duration cutoffHeadroom, Duration refreshInterval,
+                       RotationTelemetry telemetry) {
         if (cutoffHeadroom.isNegative() || cutoffHeadroom.isZero()
                 || readinessHeadroom.minus(cutoffHeadroom).compareTo(Duration.ofSeconds(4)) < 0) {
             throw new IllegalArgumentException("Readiness must lead a positive connection cutoff by at least four seconds");
@@ -52,6 +51,7 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
         this.readinessHeadroom = readinessHeadroom;
         this.cutoffHeadroom = cutoffHeadroom;
         this.minimumActiveLifetime = refreshInterval.plus(readinessHeadroom);
+        this.telemetry = telemetry;
     }
 
     @Override
@@ -65,7 +65,7 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
     }
 
     @Override
-    public void accept(VaultDatabaseLogin login) {
+    public void accept(VaultDatabaseLogin login, UUID rotationId) {
         synchronized (rotation) {
             synchronized (state) {
                 if (closed || retiring != null) {
@@ -77,6 +77,7 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
             try {
                 validate(candidate);
                 Generation previous;
+                RotationEvent activation;
                 synchronized (state) {
                     Instant now = clock.instant();
                     if (!login.expiresAt().isAfter(now.plus(minimumActiveLifetime))) {
@@ -89,11 +90,13 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
                         previous.deadline = scheduler.schedule(() -> finishDrain(previous, true),
                                 deadline.isBefore(leaseCutoff) ? deadline : leaseCutoff);
                     }
+                    previous.retirementId = rotationId;
                     retiring = previous;
                     active = new Generation(candidate, login.expiresAt());
                     installed = true;
+                    activation = telemetry.recordActivation(rotationId);
                 }
-                LOGGER.info("Activated a fresh Vault database connection pool");
+                publishActivation(previous, activation);
                 finishDrain(previous, false);
             } catch (SQLException exception) {
                 throw new IllegalStateException("Candidate database pool could not query projects");
@@ -223,34 +226,58 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
             Instant now = clock.instant();
             Duration remaining = Duration.between(now, active.expiresAt);
             return new LeaseStatus(!closed && remaining.compareTo(readinessHeadroom) > 0,
-                    Math.max(0, remaining.toSeconds()), remaining.minus(cutoffHeadroom), drainTimeouts);
+                    Math.max(0, remaining.toSeconds()), remaining.minus(cutoffHeadroom), telemetry.drainTimeouts());
+        }
+    }
+
+    private void publishActivation(Generation previous, RotationEvent activation) {
+        try {
+            telemetry.publishActivation(activation);
+        } finally {
+            RotationEvent.Outcome earlyDrain;
+            synchronized (state) {
+                previous.activationPublished = true;
+                earlyDrain = previous.earlyDrain;
+            }
+            if (earlyDrain != null) {
+                telemetry.drained(previous.retirementId, earlyDrain);
+            }
         }
     }
 
     private void finishDrain(Generation generation, boolean force) {
-        int borrowers;
+        boolean report;
+        RotationEvent.Outcome outcome;
         synchronized (state) {
             if (retiring != generation || generation.closing || (!force && generation.borrowers > 0)) {
                 return;
             }
             generation.closing = true;
-            borrowers = generation.borrowers;
-            if (force && !closed && borrowers > 0) {
-                drainTimeouts++;
+            report = !closed;
+            boolean timedOut = report && force && generation.borrowers > 0;
+            outcome = timedOut ? RotationEvent.Outcome.DRAIN_TIMED_OUT : RotationEvent.Outcome.DRAINED;
+            if (timedOut) {
+                telemetry.recordDrainTimeout();
             }
             if (generation.deadline != null) {
                 generation.deadline.cancel(false);
             }
         }
         try {
-            if (force && borrowers > 0) {
-                LOGGER.warn("Closing retiring database pool with {} outstanding connection borrows", borrowers);
-            }
             generation.pool.close();
-        } finally {
-            synchronized (state) {
-                retiring = null;
+        } catch (RuntimeException failure) {
+            outcome = RotationEvent.Outcome.DRAIN_FAILED;
+        }
+        boolean publish;
+        synchronized (state) {
+            retiring = null;
+            publish = report && generation.activationPublished;
+            if (report && !publish) {
+                generation.earlyDrain = outcome;
             }
+        }
+        if (publish) {
+            telemetry.drained(generation.retirementId, outcome);
         }
     }
 
@@ -274,6 +301,9 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
         private int borrowers;
         private boolean closing;
         private ScheduledFuture<?> deadline;
+        private UUID retirementId;
+        private boolean activationPublished;
+        private RotationEvent.Outcome earlyDrain;
 
         private Generation(HikariDataSource pool, Instant expiresAt) {
             this.pool = pool;

@@ -2,8 +2,8 @@ package com.example.vaultpoc;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.UUID;
 import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Supplier;
 
 import org.slf4j.Logger;
@@ -25,10 +25,7 @@ final class VaultCredentialAcquisition implements AutoCloseable {
     private final Duration minimumActiveLifetime;
     private final VaultLoginCandidateHandler candidateHandler;
     private final Supplier<Duration> timeUntilCutoff;
-    private final LongAdder attempts = new LongAdder();
-    private final LongAdder acquisitionFailures = new LongAdder();
-    private final LongAdder handoffFailures = new LongAdder();
-    private final LongAdder successes = new LongAdder();
+    private final RotationTelemetry telemetry;
 
     private ScheduledFuture<?> pending;
     private boolean started;
@@ -37,7 +34,8 @@ final class VaultCredentialAcquisition implements AutoCloseable {
 
     VaultCredentialAcquisition(Supplier<VaultDatabaseLogin> source, TaskScheduler scheduler, Clock clock,
                                Duration interval, VaultLoginCandidateHandler candidateHandler,
-                               Supplier<Duration> timeUntilCutoff, Duration readinessHeadroom) {
+                               Supplier<Duration> timeUntilCutoff, Duration readinessHeadroom,
+                               RotationTelemetry telemetry) {
         Duration headroom = readinessHeadroom.compareTo(HANDOFF_HEADROOM) > 0
                 ? readinessHeadroom : HANDOFF_HEADROOM;
         if (interval.compareTo(MINIMUM_INTERVAL) < 0
@@ -51,6 +49,7 @@ final class VaultCredentialAcquisition implements AutoCloseable {
         this.interval = interval;
         this.candidateHandler = candidateHandler;
         this.timeUntilCutoff = timeUntilCutoff;
+        this.telemetry = telemetry;
     }
 
     VaultDatabaseLogin startupLogin() {
@@ -73,7 +72,7 @@ final class VaultCredentialAcquisition implements AutoCloseable {
     }
 
     Statistics statistics() {
-        return new Statistics(attempts.sum(), acquisitionFailures.sum(), handoffFailures.sum(), successes.sum());
+        return telemetry.statistics();
     }
 
     private synchronized void schedule(Duration delay) {
@@ -87,37 +86,33 @@ final class VaultCredentialAcquisition implements AutoCloseable {
     }
 
     private void refresh() {
-        attempts.increment();
+        UUID rotationId = telemetry.attempt();
         VaultDatabaseLogin login;
         try {
             login = acquire();
         } catch (RuntimeException failure) {
-            acquisitionFailures.increment();
-            retry("credential acquisition");
+            retry(rotationId, RotationTelemetry.Stage.ACQUISITION);
             return;
         }
 
         try {
-            candidateHandler.accept(login);
+            candidateHandler.accept(login, rotationId);
         } catch (RuntimeException failure) {
-            handoffFailures.increment();
-            retry("pool handoff");
+            retry(rotationId, RotationTelemetry.Stage.HANDOFF);
             return;
         }
-        successes.increment();
         nextRetrySeconds = 1;
         schedule(interval);
     }
 
-    private void retry(String category) {
+    private void retry(UUID rotationId, RotationTelemetry.Stage stage) {
         Duration remaining = timeUntilCutoff.get();
         long delay = nextRetrySeconds;
         if (remaining.isPositive()) {
             delay = Math.min(delay, Math.max(1, remaining.toSeconds()));
         }
         nextRetrySeconds = Math.min(MAX_RETRY_SECONDS, nextRetrySeconds * 2);
-        LOGGER.warn("Vault rotation failed during {}; retrying in {}s; connection cutoff in {}s",
-                category, delay, Math.max(0, remaining.toSeconds()));
+        telemetry.failed(rotationId, stage, delay, Math.max(0, remaining.toSeconds()));
         schedule(Duration.ofSeconds(delay));
     }
 
