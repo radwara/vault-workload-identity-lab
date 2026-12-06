@@ -167,3 +167,24 @@ printf '%s\n' "$marker" | grep -Eq '^Vault rotation evidence [0-9a-f]{32}$' &&
 ```
 
 Do not restart the shared Vault pod for this test.
+
+## Scrape API and JDBC metrics
+
+Build the `vault-poc-app:0.3.0` image before applying the [app manifest](../k8s/app.yaml). Follow the [Minikube build steps](../README.md#5-run-the-containerized-lab-in-minikube). After the rollout completes, forward both ports from the same app pod:
+
+```sh
+pod=$(kubectl --context vault-poc -n vault-lab get pods -l app=project-app \
+  --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
+kubectl --context vault-poc -n vault-lab port-forward "pod/$pod" 18080:8080 19090:9090
+```
+
+In another shell, call GET and POST /projects on port 18080, then scrape port 19090:
+
+```sh
+curl -fsS http://127.0.0.1:19090/actuator/prometheus |
+  rg '^(http_server_requests_seconds_(count|bucket)|vaultpoc_jdbc_connections_)'
+```
+
+- HTTP counts and latency buckets are scoped to GET and POST /projects. The counts are split by response status, and buckets support calculating latency percentiles.
+- The app exports active connections, maximum connections, and pending borrows for the fixed pool roles active and retiring. A missing retiring pool reports zero.
+- Kubernetes lets Prometheus scrape pod port 9090 inside the cluster. The application Service still exposes only port 8080. For direct local runs, the metrics listener binds to loopback by default.

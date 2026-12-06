@@ -3,6 +3,18 @@ spring:
     url: ${DB_URL:jdbc:postgresql://127.0.0.1:5432/vault_poc}
 server:
   address: ${SERVER_ADDRESS:127.0.0.1}
+management:
+  server:
+    port: ${METRICS_PORT:9090}
+    address: ${METRICS_ADDRESS:127.0.0.1}
+  endpoints:
+    web:
+      exposure:
+        include: prometheus
+  metrics:
+    distribution:
+      percentiles-histogram:
+        "http.server.requests": true
 ---
 spring:
   config:

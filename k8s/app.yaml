@@ -21,12 +21,16 @@ spec:
       serviceAccountName: project-app
       containers:
         - name: app
-          image: vault-poc-app:0.2.0
+          image: vault-poc-app:0.3.0
           imagePullPolicy: Never
           ports:
             - containerPort: 8080
+            - name: metrics
+              containerPort: 9090
           env:
             - name: SERVER_ADDRESS
+              value: "0.0.0.0"
+            - name: METRICS_ADDRESS
               value: "0.0.0.0"
             - name: DB_URL
               value: jdbc:postgresql://postgres:5432/vault_poc
