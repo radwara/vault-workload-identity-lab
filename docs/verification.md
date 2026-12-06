@@ -209,3 +209,42 @@ kubectl --context vault-poc -n vault-lab logs "pod/$pod" -c app -f |
 Match attempted, activated or failed, retry scheduled, and drained events by the generated `rotation_id`. Events include a schema version, UTC event time, pod name, outcome, and a failure stage when applicable. The generated ID appears in logs only. Credential values and Vault lease IDs never enter the event schema.
 
 The preview keeps Spring's HTTP client diagnostics at INFO and disables raw Hikari, PostgreSQL driver, and JDK HTTP wire diagnostics so a broader DEBUG setting cannot expose connection details. Rotation failures still appear in the structured application events.
+
+## View the golden-signals dashboard
+
+Use the current lab image and manifest. The app pod label added by the manifest lets Prometheus discover its named metrics port. To include the rotation panels, enable the opt-in profiles during setup. Changing the profiles starts a new rollout, so finish it before starting a same-pod rotation check.
+
+```sh
+kubectl --context vault-poc -n vault-lab apply -f k8s/app.yaml
+kubectl --context vault-poc -n vault-lab set env deployment/project-app \
+  SPRING_PROFILES_ACTIVE=vault,vault-acquisition
+kubectl --context vault-poc -n vault-lab rollout status deployment/project-app
+
+kubectl --context vault-poc apply -k k8s/observability
+kubectl --context vault-poc -n vault-lab rollout status deployment/prometheus
+kubectl --context vault-poc -n vault-lab rollout status deployment/grafana
+```
+
+In separate terminal tabs, forward Grafana and the app:
+
+```sh
+kubectl --context vault-poc -n vault-lab port-forward svc/grafana 3000:3000
+kubectl --context vault-poc -n vault-lab port-forward svc/project-app 18080:8080
+```
+
+Open [API health and credential rotation](http://127.0.0.1:3000/d/vault-lab-golden-signals) in your browser. The lab provisions the Prometheus data source and dashboard automatically. Grafana offers anonymous Viewer access through its internal Service and local port forward. Both monitoring pods store their lab data in temporary pod storage.
+
+Generate requests in another tab. A blank name creates an expected 400 without writing a record.
+
+```sh
+for i in $(seq 1 12); do
+  curl -sS -o /dev/null -w 'GET %{http_code}\n' http://127.0.0.1:18080/projects
+  curl -sS -o /dev/null -w 'POST %{http_code}\n' \
+    -H 'Content-Type: application/json' -d '{"name":" "}' http://127.0.0.1:18080/projects
+  sleep 2
+done
+```
+
+Expect throughput and 4xx to rise during the run. The 5xx line stays at zero while healthy requests are flowing. The error-rate panel has no value when traffic stops. Prometheus scrapes every five seconds, and the dashboard refreshes every ten. For the rotation row, allow at least one scrape before the handoff and keep the dashboard range wide enough to include the baseline. Prometheus calculates rotation increases per pod series before summing and rounds the sampled estimate to a whole count. A new pod starts at zero. Data from before the first scrape may be missing.
+
+Kafka is optional for this dashboard. The settings and queries are in [k8s/observability](../k8s/observability/).
