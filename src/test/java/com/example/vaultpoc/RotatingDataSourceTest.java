@@ -7,6 +7,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -48,7 +49,7 @@ class RotatingDataSourceTest {
         when(freshConnection.getCatalog()).thenReturn("new");
 
         try (RotatingDataSource source = rotating(old, next); Connection inFlight = source.getConnection()) {
-            source.accept(login());
+            source.accept(login(), UUID.randomUUID());
             verify(old, never()).close();
             assertThat(inFlight.getCatalog()).isEqualTo("old");
             try (Connection fresh = source.getConnection()) {
@@ -74,7 +75,7 @@ class RotatingDataSourceTest {
         when(next.getConnection()).thenReturn(validation);
 
         try (RotatingDataSource source = rotating(old, next); Connection inFlight = source.getConnection()) {
-            source.accept(login());
+            source.accept(login(), UUID.randomUUID());
             assertThatThrownBy(() -> inFlight.abort(executor)).isSameAs(failure);
             verify(old, never()).close();
             inFlight.close();
@@ -106,7 +107,7 @@ class RotatingDataSourceTest {
         when(candidate.getConnection()).thenThrow(new SQLException("validation failed"));
 
         try (RotatingDataSource source = rotating(old, candidate)) {
-            assertThatThrownBy(() -> source.accept(login())).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> source.accept(login(), UUID.randomUUID())).isInstanceOf(IllegalStateException.class);
             verify(candidate).close();
             verify(old, never()).close();
             try (Connection connection = source.getConnection()) {
@@ -128,12 +129,13 @@ class RotatingDataSourceTest {
         doReturn(deadline).when(scheduler).schedule(any(Runnable.class), eq(NOW.plus(DRAIN)));
 
         try (RotatingDataSource source = rotating(old, next); Connection held = source.getConnection()) {
-            source.accept(login());
+            source.accept(login(), UUID.randomUUID());
             ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
             verify(scheduler).schedule(task.capture(), eq(NOW.plus(DRAIN)));
             verify(old, never()).close();
             task.getValue().run();
             verify(old).close();
+            assertThat(source.leaseStatus().drainTimeouts()).isEqualTo(1);
         }
         verify(next).close();
     }
@@ -151,10 +153,10 @@ class RotatingDataSourceTest {
         try (RotatingDataSource source = new RotatingDataSource(old, login(), ignored -> {
             created.incrementAndGet();
             return next;
-        }, scheduler, Clock.fixed(NOW, ZoneOffset.UTC), DRAIN, READINESS, CUTOFF, Duration.ofMinutes(2))) {
+        }, scheduler, Clock.fixed(NOW, ZoneOffset.UTC), DRAIN, READINESS, CUTOFF, Duration.ofMinutes(2), telemetry())) {
             Connection inFlight = source.getConnection();
-            source.accept(login());
-            assertThatThrownBy(() -> source.accept(login())).isInstanceOf(IllegalStateException.class);
+            source.accept(login(), UUID.randomUUID());
+            assertThatThrownBy(() -> source.accept(login(), UUID.randomUUID())).isInstanceOf(IllegalStateException.class);
             assertThat(created).hasValue(1);
             source.close();
             assertThatThrownBy(source::getConnection).isInstanceOf(SQLException.class);
@@ -177,7 +179,7 @@ class RotatingDataSourceTest {
         when(clock.instant()).thenAnswer(ignored -> now.get());
 
         try (RotatingDataSource source = new RotatingDataSource(old, login(), ignored -> next, scheduler,
-                clock, DRAIN, READINESS, CUTOFF, Duration.ofMinutes(2))) {
+                clock, DRAIN, READINESS, CUTOFF, Duration.ofMinutes(2), telemetry())) {
             now.set(NOW.plusSeconds(570));
             assertThat(source.leaseStatus().ready()).isFalse();
             try (Connection connection = source.getConnection()) {
@@ -189,7 +191,7 @@ class RotatingDataSourceTest {
 
             VaultDatabaseLogin fresh = new VaultDatabaseLogin("next", "test-password", "fresh-lease",
                     Duration.ofMinutes(10), now.get().plusSeconds(600));
-            source.accept(fresh);
+            source.accept(fresh, UUID.randomUUID());
             assertThat(source.leaseStatus().ready()).isTrue();
             try (Connection connection = source.getConnection()) {
                 assertThat(connection).isNotNull();
@@ -197,9 +199,13 @@ class RotatingDataSourceTest {
         }
     }
 
+    private RotationTelemetry telemetry() {
+        return new RotationTelemetry(Clock.fixed(NOW, ZoneOffset.UTC), "test-pod", () -> 600);
+    }
+
     private RotatingDataSource rotating(HikariDataSource initial, HikariDataSource candidate) {
         return new RotatingDataSource(initial, login(), ignored -> candidate, scheduler,
-                Clock.fixed(NOW, ZoneOffset.UTC), DRAIN, READINESS, CUTOFF, Duration.ofMinutes(2));
+                Clock.fixed(NOW, ZoneOffset.UTC), DRAIN, READINESS, CUTOFF, Duration.ofMinutes(2), telemetry());
     }
 
     private static HikariDataSource pool() {

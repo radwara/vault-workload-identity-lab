@@ -13,6 +13,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.mockito.ArgumentCaptor;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
@@ -23,6 +26,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
+@ExtendWith(OutputCaptureExtension.class)
 class VaultCredentialAcquisitionTest {
     private static final Instant START = Instant.parse("2026-01-01T12:00:00Z");
     private static final Duration INTERVAL = Duration.ofMinutes(2);
@@ -36,10 +40,12 @@ class VaultCredentialAcquisitionTest {
         List<VaultDatabaseLogin> candidates = new ArrayList<>();
         VaultCredentialAcquisition acquisition = new VaultCredentialAcquisition(
                 () -> login(acquisitions.incrementAndGet(), Duration.ofMinutes(10)),
-                scheduler, CLOCK, INTERVAL, candidates::add, () -> Duration.ofMinutes(5), READINESS);
+                scheduler, CLOCK, INTERVAL, (candidate, id) -> candidates.add(candidate), () -> Duration.ofMinutes(5), READINESS, telemetry(CLOCK));
 
         assertThat(acquisition.startupLogin().leaseId()).isEqualTo("lease-1");
         assertThat(acquisitions).hasValue(1);
+        assertThat(acquisition.statistics().attempts()).isZero();
+        assertThat(acquisition.statistics().successfulHandoffs()).isZero();
         acquisition.startRefresh();
 
         ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
@@ -77,7 +83,7 @@ class VaultCredentialAcquisitionTest {
             Duration lifetime = Duration.ofMinutes(10);
             return new VaultDatabaseLogin("login", "test-only-password", "lease", lifetime,
                     clock.instant().plus(lifetime));
-        }, scheduler, clock, Duration.ofSeconds(1), candidate -> {}, () -> Duration.ofMinutes(5), READINESS);
+        }, scheduler, clock, Duration.ofSeconds(1), (candidate, id) -> {}, () -> Duration.ofMinutes(5), READINESS, telemetry(clock));
 
         try {
             acquisition.startRefresh();
@@ -93,7 +99,7 @@ class VaultCredentialAcquisitionTest {
     }
 
     @Test
-    void retriesBothFailureTypesAndReturnsToNormalCadenceAfterHandoff() {
+    void retriesBothFailureTypesAndReturnsToNormalCadenceAfterHandoff(CapturedOutput output) {
         TaskScheduler scheduler = mock(TaskScheduler.class);
         AtomicReference<Instant> now = new AtomicReference<>(START);
         Clock clock = mock(Clock.class);
@@ -102,16 +108,18 @@ class VaultCredentialAcquisitionTest {
         AtomicInteger validations = new AtomicInteger();
         Supplier<VaultDatabaseLogin> source = () -> {
             if (requests.incrementAndGet() == 2) {
-                throw new IllegalStateException("simulated Vault outage");
+                throw new IllegalStateException("synthetic-vault-token-from-failure");
             }
             return login(requests.get(), Duration.ofMinutes(10));
         };
+        RotationTelemetry telemetry = telemetry(clock);
         VaultCredentialAcquisition acquisition = new VaultCredentialAcquisition(source, scheduler, clock,
-                INTERVAL, candidate -> {
+                INTERVAL, (candidate, id) -> {
                     if (validations.incrementAndGet() == 1) {
-                        throw new IllegalStateException("simulated candidate rejection");
+                        throw new IllegalStateException("synthetic-database-password-from-failure");
                     }
-                }, () -> Duration.ofMinutes(5), READINESS);
+                    telemetry.activated(id);
+                }, () -> Duration.ofMinutes(5), READINESS, telemetry);
 
         acquisition.startupLogin();
         acquisition.startRefresh();
@@ -122,6 +130,8 @@ class VaultCredentialAcquisitionTest {
         assertThat(acquisition.statistics().acquisitionFailures()).isEqualTo(1);
         assertThat(acquisition.statistics().handoffFailures()).isEqualTo(1);
         assertThat(acquisition.statistics().successfulHandoffs()).isEqualTo(1);
+        assertThat(output.getAll()).doesNotContain("synthetic-vault-token-from-failure",
+                "synthetic-database-password-from-failure", "test-only-password");
     }
 
     private static void runScheduled(TaskScheduler scheduler, AtomicReference<Instant> now, Instant at) {
@@ -136,12 +146,12 @@ class VaultCredentialAcquisitionTest {
         TaskScheduler scheduler = mock(TaskScheduler.class);
         for (Duration invalid : List.of(Duration.ZERO, Duration.ofMillis(999), Duration.ofSeconds(570))) {
             assertThatThrownBy(() -> new VaultCredentialAcquisition(
-                    () -> login(1, Duration.ofMinutes(10)), scheduler, CLOCK, invalid, candidate -> {}, () -> Duration.ofMinutes(5), READINESS))
+                    () -> login(1, Duration.ofMinutes(10)), scheduler, CLOCK, invalid, (candidate, id) -> {}, () -> Duration.ofMinutes(5), READINESS, telemetry(CLOCK)))
                     .isInstanceOf(IllegalArgumentException.class);
         }
 
         VaultCredentialAcquisition acquisition = new VaultCredentialAcquisition(
-                () -> login(1, Duration.ofMinutes(2)), scheduler, CLOCK, INTERVAL, candidate -> {}, () -> Duration.ofMinutes(5), READINESS);
+                () -> login(1, Duration.ofMinutes(2)), scheduler, CLOCK, INTERVAL, (candidate, id) -> {}, () -> Duration.ofMinutes(5), READINESS, telemetry(CLOCK));
         assertThatThrownBy(acquisition::startupLogin)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("lease");
@@ -152,8 +162,12 @@ class VaultCredentialAcquisitionTest {
         TaskScheduler scheduler = mock(TaskScheduler.class);
         assertThatThrownBy(() -> new VaultCredentialAcquisition(
                 () -> login(1, Duration.ofMinutes(10)), scheduler, CLOCK, Duration.ofMinutes(9),
-                candidate -> {}, () -> Duration.ofMinutes(2), Duration.ofMinutes(2)))
+                (candidate, id) -> {}, () -> Duration.ofMinutes(2), Duration.ofMinutes(2), telemetry(CLOCK)))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private RotationTelemetry telemetry(Clock clock) {
+        return new RotationTelemetry(clock, "test-pod", () -> 600);
     }
 
     private VaultDatabaseLogin login(int generation, Duration lifetime) {

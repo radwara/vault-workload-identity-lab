@@ -62,7 +62,7 @@ The next lab moves the app and a disposable database into Minikube. Then a local
 Build the JAR with `mvn verify` before building the image. Minikube builds it locally so the cluster can use it without a registry.
 
 ```sh
-minikube -p vault-poc image build -t vault-poc-app:0.3.0 .
+minikube -p vault-poc image build -t vault-poc-app:0.4.0 .
 kubectl --context vault-poc create namespace vault-lab
 ```
 

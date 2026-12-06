@@ -7,6 +7,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
@@ -37,7 +38,8 @@ class JdbcPoolMetricsTest {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         try (RotatingDataSource source = new RotatingDataSource(original, login, candidate -> replacement,
                 mock(TaskScheduler.class), Clock.fixed(now, ZoneOffset.UTC), Duration.ofSeconds(20),
-                Duration.ofSeconds(30), Duration.ofSeconds(10), Duration.ofMinutes(2));
+                Duration.ofSeconds(30), Duration.ofSeconds(10), Duration.ofMinutes(2),
+                new RotationTelemetry(Clock.fixed(now, ZoneOffset.UTC), "test-pod", () -> 600));
              Connection held = source.getConnection()) {
             new JdbcPoolMetrics(() -> source).bindTo(registry);
             assertThat(measure(registry, "active", "active")).isEqualTo(2);
@@ -45,7 +47,7 @@ class JdbcPoolMetricsTest {
             assertThat(measure(registry, "max", "active")).isEqualTo(10);
             assertThat(measure(registry, "active", "retiring")).isZero();
 
-            source.accept(login);
+            source.accept(login, UUID.randomUUID());
             assertThat(measure(registry, "active", "active")).isEqualTo(1);
             assertThat(measure(registry, "active", "retiring")).isEqualTo(2);
             assertThat(measure(registry, "max", "retiring")).isEqualTo(10);
