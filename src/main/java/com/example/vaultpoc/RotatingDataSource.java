@@ -211,6 +211,13 @@ final class RotatingDataSource extends AbstractDataSource implements VaultLoginC
         finishDrain(generation, false);
     }
 
+    HikariDataSource poolForMetrics(boolean retiringPool) {
+        synchronized (state) {
+            Generation generation = retiringPool ? retiring : active;
+            return closed || generation == null ? null : generation.pool;
+        }
+    }
+
     LeaseStatus leaseStatus() {
         synchronized (state) {
             Instant now = clock.instant();
