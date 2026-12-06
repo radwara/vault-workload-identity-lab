@@ -37,3 +37,4 @@ logging:
     com.zaxxer.hikari: "OFF"
     org.postgresql: "OFF"
     org.springframework.web.client: INFO
+    sun.net.www.protocol: "OFF"

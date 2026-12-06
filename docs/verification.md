@@ -208,4 +208,4 @@ kubectl --context vault-poc -n vault-lab logs "pod/$pod" -c app -f |
 
 Match attempted, activated or failed, retry scheduled, and drained events by the generated `rotation_id`. Events include a schema version, UTC event time, pod name, outcome, and a failure stage when applicable. The generated ID appears in logs only. Credential values and Vault lease IDs never enter the event schema.
 
-The preview keeps Spring's HTTP client diagnostics at INFO and disables raw Hikari and PostgreSQL driver diagnostics so a broader DEBUG setting cannot expose connection details. Rotation failures still appear in the structured application events.
+The preview keeps Spring's HTTP client diagnostics at INFO and disables raw Hikari, PostgreSQL driver, and JDK HTTP wire diagnostics so a broader DEBUG setting cannot expose connection details. Rotation failures still appear in the structured application events.
