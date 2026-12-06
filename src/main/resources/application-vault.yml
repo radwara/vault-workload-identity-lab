@@ -35,4 +35,5 @@ logging:
       console: logstash
   level:
     com.zaxxer.hikari: "OFF"
+    org.postgresql: "OFF"
     org.springframework.web.client: INFO
