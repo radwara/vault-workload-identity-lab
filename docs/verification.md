@@ -245,6 +245,13 @@ for i in $(seq 1 12); do
 done
 ```
 
-Expect throughput and 4xx to rise during the run. The 5xx line stays at zero while healthy requests are flowing. The error-rate panel has no value when traffic stops. Prometheus scrapes every five seconds, and the dashboard refreshes every ten. For the rotation row, allow at least one scrape before the handoff and keep the dashboard range wide enough to include the baseline. Prometheus calculates rotation increases per pod series before summing and rounds the sampled estimate to a whole count. A new pod starts at zero. Data from before the first scrape may be missing.
+Expect throughput and 4xx to rise during the run. The 5xx line stays at zero while healthy requests are flowing. The error-rate panel has no value when traffic stops. Prometheus scrapes every five seconds, and the dashboard refreshes every ten. For the rotation row, allow at least one scrape before the handoff and keep the dashboard range wide enough to include the baseline. Prometheus calculates rotation increases per pod series before summing. The anchored range selector uses observed samples without extrapolating between scrapes. A new pod starts at zero. Data from before the first scrape may be missing.
 
 Kafka is optional for this dashboard. The settings and queries are in [k8s/observability](../k8s/observability/).
+
+To check the dashboard queries against sparse samples, counter resets, and idle traffic:
+
+```sh
+python3 k8s/observability/tests/verify_queries.py |
+  kubectl --context vault-poc -n vault-lab exec -i deployment/prometheus -- promtool test rules /dev/stdin
+```

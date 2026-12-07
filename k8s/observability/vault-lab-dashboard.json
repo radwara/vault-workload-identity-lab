@@ -306,7 +306,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "round(sum(increase(vaultpoc_rotation_activations_total{job=\"vault-project-app\"}[$__range])))",
+          "expr": "sum(increase(vaultpoc_rotation_activations_total{job=\"vault-project-app\"}[$__range] anchored))",
           "instant": true,
           "range": false
         }
@@ -315,7 +315,7 @@
     {
       "id": 9,
       "title": "Last successful rotation",
-      "description": "Most recent observed activation in the selected range.",
+      "description": "Most recent activation timestamp observed by a scrape in the selected range. The activation may predate the range.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -386,7 +386,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "round(sum(increase(vaultpoc_rotation_drain_timeouts_total{job=\"vault-project-app\"}[$__range])))",
+          "expr": "sum(increase(vaultpoc_rotation_drain_timeouts_total{job=\"vault-project-app\"}[$__range] anchored))",
           "instant": true,
           "range": false
         }
