@@ -17,6 +17,7 @@ spec:
     metadata:
       labels:
         app: project-app
+        observability: project-app
     spec:
       serviceAccountName: project-app
       containers:
